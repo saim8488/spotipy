@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import import_extended_history as importer
 import poll_recent
+import setup_auth
+from spotify_history.config import ConfigError
 from spotify_history.db import connect, insert_streams, make_stream
 from spotify_history.utils import normalize_utc_timestamp
 
@@ -121,6 +125,32 @@ class ImporterTests(unittest.TestCase):
         # valid play, podcast with synthetic URI, and short play (skips not excluded)
         self.assertEqual(len(rows), 3)
         self.assertTrue(any(row[1].startswith("spotify:unknown:") for row in rows))
+
+
+class SetupAuthTests(unittest.TestCase):
+    def test_cli_flags_populate_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            with patch.object(setup_auth, "ENV_PATH", env_file):
+                args = argparse.Namespace(
+                    client_id="test-id", client_secret="test-secret", redirect_uri=None
+                )
+                values = setup_auth.ensure_env(args)
+            self.assertEqual(values["SPOTIPY_CLIENT_ID"], "test-id")
+            self.assertEqual(values["SPOTIPY_CLIENT_SECRET"], "test-secret")
+            self.assertEqual(
+                values["SPOTIPY_REDIRECT_URI"], "http://127.0.0.1:8888/callback"
+            )
+            self.assertIn("SPOTIPY_CLIENT_ID=", env_file.read_text(encoding="utf-8"))
+
+    def test_missing_flags_give_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            with patch.object(setup_auth, "ENV_PATH", env_file), patch.object(
+                setup_auth, "ask", side_effect=ConfigError("missing")
+            ):
+                with self.assertRaises(ConfigError):
+                    setup_auth.ensure_env(argparse.Namespace())
 
 
 class PollExtractionTests(unittest.TestCase):

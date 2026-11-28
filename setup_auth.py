@@ -22,6 +22,11 @@ from spotify_history.config import (
 from spotify_history.spotify_api import api_call, build_oauth, cache_path
 
 KEYS = ("SPOTIPY_CLIENT_ID", "SPOTIPY_CLIENT_SECRET", "SPOTIPY_REDIRECT_URI")
+ARG_NAMES = {
+    "SPOTIPY_CLIENT_ID": "client_id",
+    "SPOTIPY_CLIENT_SECRET": "client_secret",
+    "SPOTIPY_REDIRECT_URI": "redirect_uri",
+}
 PLACEHOLDERS = {"your_client_id_here", "your_client_secret_here"}
 
 
@@ -68,7 +73,8 @@ def ask(key: str, default: str | None = None, *, secret: bool = False) -> str:
     if not sys.stdin.isatty():
         raise ConfigError(
             f"{key} is missing and this terminal is non-interactive. "
-            f"Create {ENV_PATH} manually from .env.example, or pass --{key.lower().replace('_', '-')}."
+            f"Create {ENV_PATH} manually from .env.example, "
+            f"or pass --{ARG_NAMES[key].replace('_', '-')}."
         )
     label = key
     if default:
@@ -82,7 +88,11 @@ def ensure_env(args: argparse.Namespace) -> dict[str, str]:
     existing = read_env_pairs()
     load_env()
     values = {
-        key: (getattr(args, key.lower()) or os.getenv(key) or existing.get(key, "")).strip()
+        key: (
+            getattr(args, ARG_NAMES[key], None)
+            or os.getenv(key)
+            or existing.get(key, "")
+        ).strip()
         for key in KEYS
     }
     if not values["SPOTIPY_REDIRECT_URI"]:
