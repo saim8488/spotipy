@@ -28,6 +28,7 @@ DAY_ORDER = [
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
 ]
 RANGES = ("Last 7 days", "Last 30 days", "Year-to-date", "All time")
+TOP_N = 100
 
 st.set_page_config(page_title="Spotify Listening History", page_icon="🎧", layout="wide")
 
@@ -64,32 +65,45 @@ def load_artwork(
     return db_load_media(db_path)
 
 
-def cover_for(key: str, name: str, frame: pd.DataFrame, media: dict) -> str | None:
+def cover_for(
+    key: str,
+    name: str,
+    media: dict[tuple[str, str], str],
+    album_map: pd.Series | None = None,
+) -> str | None:
     """Look up an image URL for a ranked entity."""
     if key == "artist_name":
         return media.get(("artist", name))
     if key == "album_name":
         return media.get(("album", name))
     # Tracks fall back to their album cover.
-    albums = frame.groupby("track_name", dropna=True)["album_name"].first()
-    album = albums.get(name)
+    album = album_map.get(name) if album_map is not None else None
     return media.get(("track", name)) or (
         media.get(("album", album)) if isinstance(album, str) else None
     )
 
 
 def ranked(
-    frame: pd.DataFrame, key: str, mode: str, media: dict[tuple[str, str], str]
+    frame: pd.DataFrame,
+    key: str,
+    mode: str,
+    media: dict[tuple[str, str], str],
+    limit: int = TOP_N,
 ) -> pd.DataFrame:
-    """Top 10 rows by stream count or by total minutes, with artwork URLs."""
+    """Top N rows by stream count or by total minutes, with artwork URLs."""
     if mode == "count":
         table = frame.groupby(key, dropna=True).size().reset_index(name="Streams")
         value = "Streams"
     else:
         table = frame.groupby(key, dropna=True)["_minutes"].sum().reset_index(name="Minutes")
         value = "Minutes"
-    table = table.sort_values(value, ascending=False).head(10).reset_index(drop=True)
-    table.insert(0, "Cover", [cover_for(key, name, frame, media) for name in table[key]])
+    table = table.sort_values(value, ascending=False).head(limit).reset_index(drop=True)
+    album_map = (
+        frame.groupby("track_name", dropna=True)["album_name"].first()
+        if key == "track_name"
+        else None
+    )
+    table.insert(0, "Cover", [cover_for(key, name, media, album_map) for name in table[key]])
     return table
 
 
@@ -106,17 +120,21 @@ def bar_chart(table: pd.DataFrame, key: str, value: str) -> alt.Chart:
                 alt.Tooltip(f"{value}:Q", format=",.1f"),
             ],
         )
-        .properties(height=320)
+        .properties(height=max(320, min(1200, len(table) * 24)))
     )
 
 
 def show_rankings(
-    frame: pd.DataFrame, key: str, label: str, media: dict[tuple[str, str], str]
+    frame: pd.DataFrame,
+    key: str,
+    label: str,
+    media: dict[tuple[str, str], str],
+    limit: int = TOP_N,
 ) -> None:
     """Show play-count and minutes leaderboards side by side."""
-    st.subheader(f"Top {label}")
-    count_table = ranked(frame, key, "count", media)
-    minute_table = ranked(frame, key, "minutes", media)
+    st.subheader(f"Top {limit} {label}")
+    count_table = ranked(frame, key, "count", media, limit)
+    minute_table = ranked(frame, key, "minutes", media, limit)
     if count_table.empty:
         st.caption("No data in this date range.")
         return
