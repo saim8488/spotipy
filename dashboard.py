@@ -146,12 +146,21 @@ st.caption("Local stats from your SQLite database — no account, no upload, no 
 date_range = st.segmented_control("Date range", RANGES, default="All time")
 st.caption("Changes apply instantly; data refreshes automatically every minute.")
 
-with st.sidebar:
-    st.header("Other filters")
-    db_path = st.text_input("Database path", value=str(DB_PATH))
-    source_filter = st.selectbox("Source", ("All", "api", "extended_history"))
-    tz_name = st.text_input("Timezone (IANA)", value="UTC", help="e.g. UTC, America/New_York, Asia/Kolkata")
-    recent_rows = st.slider("Recent log rows", min_value=25, max_value=500, value=100, step=25)
+with st.expander("More filters", expanded=False):
+    f1, f2, f3, f4 = st.columns(4)
+    with f1:
+        db_path = st.text_input("Database path", value=str(DB_PATH))
+    with f2:
+        source_filter = st.selectbox("Source", ("All", "api", "extended_history"))
+    with f3:
+        tz_name = st.text_input(
+            "Timezone (IANA)", value="UTC",
+            help="e.g. UTC, America/New_York, Asia/Kolkata",
+        )
+    with f4:
+        recent_rows = st.slider(
+            "Recent log rows", min_value=25, max_value=500, value=100, step=25
+        )
 
 
 @st.fragment(run_every="1m")
@@ -174,7 +183,7 @@ def render_stats() -> None:
         st.info(
             "No streams found. Run `python setup_auth.py`, then `python poll_recent.py` "
             "(and `python import_extended_history.py data` for your GDPR export), "
-            "or adjust the filters/database path in the sidebar."
+            "or adjust the filters/database path in 'More filters' above."
         )
         st.stop()
 
@@ -187,7 +196,7 @@ def render_stats() -> None:
     try:
         tz = ZoneInfo(tz_name.strip() or "UTC")
     except (ZoneInfoNotFoundError, ValueError):
-        st.sidebar.warning(f"Unknown timezone '{tz_name}'; showing UTC.")
+        st.warning(f"Unknown timezone '{tz_name}'; showing UTC.")
         tz = ZoneInfo("UTC")
 
     frame = df.copy()
@@ -216,24 +225,6 @@ def render_stats() -> None:
             "plays, and importing your Extended Streaming History will fill the longer ranges.",
             icon="ℹ️",
         )
-
-    recent_covers: list = []
-    seen_albums: set[str] = set()
-    for _, row in frame.iterrows():
-        album = row["album_name"]
-        if not isinstance(album, str) or album in seen_albums:
-            continue
-        url = media.get(("album", album))
-        if url:
-            seen_albums.add(album)
-            recent_covers.append((row["track_name"], url))
-        if len(recent_covers) == 6:
-            break
-    if recent_covers:
-        st.caption("Recent covers")
-        cover_columns = st.columns(len(recent_covers))
-        for column, (title, url) in zip(cover_columns, recent_covers):
-            column.image(url, width=110, caption=title)
 
     tabs = st.tabs(["Tracks", "Artists", "Albums", "Activity clock", "Recent streams", "Data info"])
     with tabs[0]:
@@ -350,5 +341,26 @@ def render_stats() -> None:
             "Deduplication key: (played_at, track_uri). Overlapping plays from the API "
             "and Extended Streaming History appear only once."
         )
+
+    with st.expander("Recent covers", expanded=False):
+        recent_covers: list = []
+        seen_albums: set[str] = set()
+        for _, row in frame.iterrows():
+            album = row["album_name"]
+            if not isinstance(album, str) or album in seen_albums:
+                continue
+            url = media.get(("album", album))
+            if url:
+                seen_albums.add(album)
+                recent_covers.append((row["track_name"], url))
+            if len(recent_covers) == 6:
+                break
+        if recent_covers:
+            cover_columns = st.columns(len(recent_covers))
+            for column, (title, url) in zip(cover_columns, recent_covers):
+                column.image(url, width=110, caption=title)
+        else:
+            st.caption("No cached covers for this date range yet.")
+
 
 render_stats()
