@@ -11,9 +11,9 @@ import sys
 from typing import Any
 
 from spotify_history.config import DB_PATH
-from spotify_history.db import insert_streams, make_stream
+from spotify_history.db import insert_streams, make_stream, upsert_media
 from spotify_history.spotify_api import api_call, get_client
-from spotify_history.utils import primary_artist
+from spotify_history.utils import artwork_from_track, primary_artist
 
 
 def extract_row(item: dict[str, Any]) -> tuple | None:
@@ -52,8 +52,15 @@ def main() -> int:
         skipped = len(items) - len(rows)
 
         inserted = insert_streams(rows, db_path=args.db)
+        media_rows = [
+            artwork
+            for item in items
+            for artwork in artwork_from_track(item.get("track") or {})
+        ]
+        artwork_written = upsert_media(media_rows, db_path=args.db)
         print(f"Fetched {len(items)} plays from the Spotify API.")
         print(f"New plays inserted: {inserted}")
+        print(f"Artwork entries cached: {artwork_written}")
         print(f"Already stored (duplicates ignored): {len(rows) - inserted}")
         print(f"Skipped incomplete items: {skipped}")
         print(f"Database: {args.db}")

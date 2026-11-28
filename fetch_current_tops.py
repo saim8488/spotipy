@@ -16,8 +16,14 @@ from typing import Any
 import pandas as pd
 
 from spotify_history.config import TOPS_DIR
+from spotify_history.db import upsert_media
 from spotify_history.spotify_api import api_call, get_client
-from spotify_history.utils import primary_artist
+from spotify_history.utils import (
+    artwork_from_artist,
+    artwork_from_track,
+    first_image,
+    primary_artist,
+)
 
 TERMS = ("short_term", "medium_term", "long_term")
 TERM_LABELS = {
@@ -37,6 +43,7 @@ def track_items(tracks: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "track": track.get("name"),
                 "artist": primary_artist(track),
                 "album": album.get("name"),
+                "cover": first_image(album.get("images")),
                 "popularity": track.get("popularity"),
                 "uri": track.get("uri"),
             }
@@ -51,6 +58,7 @@ def artist_items(artists: list[dict[str, Any]]) -> list[dict[str, Any]]:
             {
                 "rank": rank,
                 "artist": artist.get("name"),
+                "photo": first_image(artist.get("images")),
                 "popularity": artist.get("popularity"),
                 "followers": (artist.get("followers") or {}).get("total"),
                 "genres": ", ".join(artist.get("genres") or []),
@@ -85,6 +93,7 @@ def main() -> int:
 
     try:
         sp = get_client()
+        media_rows: list[tuple[str, str, str]] = []
         for term in args.terms:
             label = TERM_LABELS[term]
             tracks = api_call(
@@ -100,6 +109,12 @@ def main() -> int:
                 time_range=term,
             ).get("items", [])
 
+            media_rows.extend(
+                artwork for track in tracks for artwork in artwork_from_track(track)
+            )
+            media_rows.extend(
+                artwork for artist in artists for artwork in artwork_from_artist(artist)
+            )
             top_tracks = track_items(tracks)
             top_artists = artist_items(artists)
             snapshot["terms"][term] = {
@@ -110,6 +125,8 @@ def main() -> int:
             show(f"Top tracks — {label} ({term})", top_tracks)
             show(f"Top artists — {label} ({term})", top_artists)
 
+        artwork_written = upsert_media(media_rows)
+        print(f"\nArtwork entries cached: {artwork_written}")
         out_dir = Path(args.out_dir).expanduser()
         out_dir.mkdir(parents=True, exist_ok=True)
         out_file = out_dir / f"tops_{fetched_at.replace(':', '-')}.json"

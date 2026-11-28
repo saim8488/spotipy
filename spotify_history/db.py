@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 from .config import DB_PATH
-from .utils import clean_text, normalize_utc_timestamp
+from .utils import ISO_UTC, clean_text, normalize_utc_timestamp
 
 COLUMNS = (
     "played_at",
@@ -32,6 +33,13 @@ CREATE TABLE IF NOT EXISTS streams (
 );
 CREATE INDEX IF NOT EXISTS idx_streams_artist ON streams(artist_name);
 CREATE INDEX IF NOT EXISTS idx_streams_album  ON streams(album_name);
+CREATE TABLE IF NOT EXISTS media (
+    kind       TEXT NOT NULL CHECK (kind IN ('track', 'artist', 'album')),
+    entity_key TEXT NOT NULL,
+    image_url  TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (kind, entity_key)
+);
 """
 
 INSERT_SQL = (
@@ -131,6 +139,55 @@ def insert_streams(
         conn.executemany(sql, valid)
         conn.commit()
         return conn.total_changes - before
+    finally:
+        conn.close()
+
+
+MEDIA_SQL = (
+    "INSERT OR REPLACE INTO media (kind, entity_key, image_url, updated_at) "
+    "VALUES (?, ?, ?, ?)"
+)
+
+
+def upsert_media(
+    rows: Iterable[tuple[str, str, str | None]],
+    *,
+    db_path: Path | str = DB_PATH,
+) -> int:
+    """Cache image URLs by (kind, entity_key); returns rows written."""
+    now = datetime.now(timezone.utc).strftime(ISO_UTC)
+    valid = [
+        (kind, key, url, now)
+        for kind, key, url in rows
+        if kind and key and url
+    ]
+    if not valid:
+        return 0
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        before = conn.total_changes
+        conn.executemany(MEDIA_SQL, valid)
+        conn.commit()
+        return conn.total_changes - before
+    finally:
+        conn.close()
+
+
+def load_media(db_path: Path | str = DB_PATH) -> dict[tuple[str, str], str]:
+    """Return {(kind, entity_key): image_url} for all cached artwork."""
+    path = Path(db_path).expanduser()
+    if not path.exists():
+        return {}
+    try:
+        conn = connect(path, readonly=True)
+    except sqlite3.OperationalError:
+        return {}
+    try:
+        rows = conn.execute(
+            "SELECT kind, entity_key, image_url FROM media WHERE image_url IS NOT NULL"
+        ).fetchall()
+        return {(row["kind"], row["entity_key"]): row["image_url"] for row in rows}
     finally:
         conn.close()
 

@@ -75,6 +75,46 @@ def primary_artist(track: dict[str, Any]) -> str | None:
     return clean_text(artists[0].get("name") if isinstance(artists[0], dict) else artists[0])
 
 
+def first_image(images: Any) -> str | None:
+    """Largest/first usable image URL from a Spotify images array."""
+    if not isinstance(images, list):
+        return None
+    for image in images:
+        if isinstance(image, dict):
+            url = clean_text(image.get("url"))
+            if url:
+                return url
+    return None
+
+
+def artwork_from_track(track: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Extract (kind, entity_key, image_url) artwork rows from a track object."""
+    rows: list[tuple[str, str, str]] = []
+    album = track.get("album") or {}
+    cover = first_image(album.get("images"))
+    track_name = clean_text(track.get("name"))
+    album_name = clean_text(album.get("name"))
+    if cover and track_name:
+        rows.append(("track", track_name, cover))
+    if cover and album_name:
+        rows.append(("album", album_name, cover))
+    for artist in track.get("artists") or []:
+        if not isinstance(artist, dict):
+            continue
+        name = clean_text(artist.get("name"))
+        photo = first_image(artist.get("images"))
+        if photo and name:
+            rows.append(("artist", name, photo))
+    return rows
+
+
+def artwork_from_artist(artist: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Extract artwork rows from a full artist object."""
+    name = clean_text(artist.get("name"))
+    photo = first_image(artist.get("images"))
+    return [("artist", name, photo)] if name and photo else []
+
+
 def synthetic_uri(played_at: str, track_name: str | None, artist_name: str | None) -> str:
     """Stable stand-in key for history rows with no Spotify track URI."""
     raw = f"{played_at}|{track_name or ''}|{artist_name or ''}"
