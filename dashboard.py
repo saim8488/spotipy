@@ -125,10 +125,10 @@ def show_rankings(
             st.dataframe(
                 table,
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
                 column_config=config,
             )
-            st.altair_chart(bar_chart(table, key, value), use_container_width=True)
+            st.altair_chart(bar_chart(table, key, value), width="stretch")
 
 
 st.title("🎧 Spotify listening history")
@@ -241,7 +241,7 @@ with tabs[3]:
             alt.Chart(hourly).mark_bar(color="#1DB954").encode(
                 x=alt.X("hour:O", title="Hour"), y=alt.Y("Streams:Q")
             ).properties(height=240),
-            use_container_width=True,
+            width="stretch",
         )
     with right:
         st.caption("Streams by day of week")
@@ -249,7 +249,7 @@ with tabs[3]:
             alt.Chart(daily_names).mark_bar(color="#1DB954").encode(
                 x=alt.X("day:N", sort=DAY_ORDER, title=None), y=alt.Y("Streams:Q")
             ).properties(height=240),
-            use_container_width=True,
+            width="stretch",
         )
 
     st.caption("Streaming heatmap (day × hour)")
@@ -267,7 +267,7 @@ with tabs[3]:
                 alt.Tooltip("Streams:Q"),
             ],
         ).properties(height=280),
-        use_container_width=True,
+        width="stretch",
     )
 
     by_day = (
@@ -302,7 +302,7 @@ with tabs[4]:
     st.dataframe(
         view,
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         column_config={
             "Cover": st.column_config.ImageColumn("Cover", width="small"),
             "Artist photo": st.column_config.ImageColumn("Artist", width="small"),
@@ -327,7 +327,7 @@ with tabs[5]:
     source_counts = (
         frame["source"].value_counts().rename_axis("Source").reset_index(name="Streams")
     )
-    st.dataframe(source_counts, hide_index=True, use_container_width=True)
+    st.dataframe(source_counts, hide_index=True, width="stretch")
     st.caption(
         "Deduplication key: (played_at, track_uri). Overlapping plays from the API "
         "and Extended Streaming History appear only once."
