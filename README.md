@@ -1,0 +1,303 @@
+# Spotify Listening History → Local SQLite Dashboard
+
+A 100% free, local system that combines:
+
+- **Live API polling** (`spotipy`) of your last 50 recently played tracks
+- **Spotify Extended Streaming History** GDPR JSON exports
+- One deduplicated **SQLite** table (`streams`)
+- A clean **Streamlit** dashboard with stats similar to stats.fm Plus — running only on your machine
+
+No paid API plan, no cloud database, no hardcoded secrets.
+
+> **Correction to the original brief:** Spotify now rejects `http://localhost` and
+> incomplete URIs such as `http://127.0.0`. Use the explicit loopback address
+> **`http://127.0.0.1:8888/callback`** in `.env`, in the code defaults, and in the
+> Spotify Developer Dashboard — an exact match is required.
+
+---
+
+## What you need to do from your end (checklist)
+
+1. **Create a free Spotify app** at <https://developer.spotify.com/dashboard> → *Create app*.
+   Copy the **Client ID** and **Client secret**, and add
+   `http://127.0.0.1:8888/callback` under *Edit settings → Redirect URIs* → Save.
+2. **Clone this repo and install dependencies** (Python 3.10+):
+   ```bash
+   git clone https://github.com/saim8488/spotipy.git
+   cd spotipy
+   python -m venv .venv
+   # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+3. **Authorize once**, in a normal terminal with a browser:
+   ```bash
+   python setup_auth.py
+   ```
+   It creates `.env` if needed, opens the browser for Spotify login, and caches the
+   refresh token in `.cache`. Never commit either file.
+4. **Choose a scheduler** so the 50-song API window never drops plays:
+   - Recommended: **local** Task Scheduler / launchd / cron (see below), or
+   - Free **GitHub Actions** cron (see below; keep the repo private if you care about privacy).
+5. **Request your Extended Streaming History** from Spotify (Account → Privacy settings),
+   wait for the email, unzip the `Streaming_History_Audio_*.json` files into `data/`, then run:
+   ```bash
+   python import_extended_history.py data
+   ```
+6. **View the dashboard**:
+   ```bash
+   streamlit run dashboard.py
+   ```
+   Open <http://localhost:8501>.
+
+That's it. The code in this repo handles the rest. Everything below is detail and troubleshooting.
+
+---
+
+## 1. Spotify Developer Dashboard (free)
+
+1. Sign in at <https://developer.spotify.com/dashboard> and click **Create app**.
+2. Name it anything (e.g. `local-history`) and accept the terms.
+3. Open **Settings** → **Redirect URIs** → **Add URI**:
+   ```
+   http://127.0.0.1:8888/callback
+   ```
+   Click **Save**. Do **not** use `localhost`; Spotify stopped accepting it.
+4. Copy **Client ID** and **Client secret** from the app page. Treat the secret like a password.
+
+`setup_auth.py` asks for these values and writes `.env` for you:
+
+```
+SPOTIPY_CLIENT_ID=...
+SPOTIPY_CLIENT_SECRET=...
+SPOTIPY_REDIRECT_URI=http://127.0.0.1:8888/callback
+```
+
+You can also create `.env` yourself by copying `.env.example`. If a value is already set in
+your shell environment, that value wins.
+
+## 2. One-time authorization
+
+```bash
+python setup_auth.py
+```
+
+- Opens your browser, asks for Spotify login and consent (`user-read-recently-played`,
+  `user-top-read`), then verifies the account with `GET /v1/me`.
+- Saves the refresh token to `.cache` (spotipy refreshes access tokens automatically).
+- Use `python setup_auth.py --force` to re-authorize from scratch (e.g. after revoking access).
+
+Later scripts **never open a browser**. If the cache is missing, they exit with a clear message
+telling you to run `setup_auth.py` once on a browser-capable machine.
+
+## 3. Poll every 30 minutes
+
+`poll_recent.py` calls `GET /v1/me/player/recently-played?limit=50`, normalizes each play to
+UTC, and inserts it with `INSERT OR IGNORE`. Spotify's window only holds 50 items, so polling
+every 30 minutes keeps gaps from happening.
+
+Manual test:
+
+```bash
+python poll_recent.py
+# Fetched 50 plays from the Spotify API.
+# New plays inserted: 7
+# Already stored (duplicates ignored): 43
+```
+
+### Windows — Task Scheduler (GUI)
+
+1. `Win + R` → `taskschd.msc` → **Create Task** (not "Create Basic Task").
+2. **General**: name it `Spotify History Poll`.
+3. **Triggers** → **New** → Begin the task: *On a schedule* → *Daily* → under **Advanced
+   settings** tick *Repeat task every:* `30 minutes`, *for a duration of:* `1 day` → OK.
+4. **Actions** → **New** → *Start a program*:
+   - Program/script: `E:\Study\Projects\personal\spotipy\.venv\Scripts\python.exe`
+   - Add arguments: `E:\Study\Projects\personal\spotipy\poll_recent.py`
+   - Start in: `E:\Study\Projects\personal\spotipy`
+5. **Conditions**: untick *Start the task only if the computer is on AC power* for laptops.
+6. **Settings**: tick *Run as soon as possible after a missed scheduled task*; leave
+   *Do not start a new instance* selected. Click OK.
+
+Equivalent PowerShell (run as Administrator, adjust the path):
+
+```powershell
+$dir = "E:\Study\Projects\personal\spotipy"
+$py  = "$dir\.venv\Scripts\python.exe"
+$a = New-ScheduledTaskAction -Execute $py -Argument "`"$dir\poll_recent.py`"" -WorkingDirectory $dir
+$t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) `
+       -RepetitionInterval (New-TimeSpan -Minutes 30) `
+       -RepetitionDuration (New-TimeSpan -Days 3650)
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+       -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+Register-ScheduledTask -TaskName "Spotify History Poll" -Action $a -Trigger $t -Settings $s -Force
+```
+
+Verify with `Get-ScheduledTask -TaskName "Spotify History Poll" | Get-ScheduledTaskInfo`.
+
+### macOS — launchd (recommended)
+
+Create `~/Library/LaunchAgents/com.spotipy.poll.plist` (replace `YOU` and use absolute paths):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.spotipy.poll</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOU/spotipy/.venv/bin/python</string>
+    <string>/Users/YOU/spotipy/poll_recent.py</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/YOU/spotipy</string>
+  <key>StartInterval</key><integer>1800</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/Users/YOU/spotipy/poll.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/spotipy/poll.err.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.spotipy.poll.plist
+launchctl list | grep com.spotipy.poll
+# stop: launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.spotipy.poll.plist
+```
+
+### macOS/Linux — cron alternative
+
+```bash
+crontab -e
+# add this line (absolute paths required):
+*/30 * * * * /Users/YOU/spotipy/.venv/bin/python /Users/YOU/spotipy/poll_recent.py >> /Users/YOU/spotipy/poll.log 2>&1
+```
+
+On macOS, grant cron/Terminal *Full Disk Access* in System Settings if it cannot read the repo.
+
+### GitHub Actions (free cron, no machine required)
+
+The workflow is already included at `.github/workflows/poll_recent.yml` and runs
+`*/30 * * * *`. It caches **both** `spotify_history.db` and the refreshed `.cache` between runs,
+so tokens keep rotating and the history keeps accumulating.
+
+1. In your repo: **Settings → Secrets and variables → Actions → New repository secret**:
+   - `SPOTIPY_CLIENT_ID` — from the Spotify dashboard
+   - `SPOTIPY_CLIENT_SECRET` — from the Spotify dashboard
+   - `SPOTIPY_REDIRECT_URI` — `http://127.0.0.1:8888/callback`
+   - `SPOTIPY_CACHE_JSON` — the **entire contents** of your local `.cache` file after
+     `setup_auth.py` (one line of JSON). This is the bootstrap token; rotate it by
+     re-running `setup_auth.py --force` and updating the secret if it ever expires.
+2. **Actions** tab → enable workflows → select *Poll Spotify every 30 minutes* → *Run workflow*
+   once to confirm it works.
+3. Each run uploads a `spotify-history-db` artifact (7-day retention). Download it from the
+   Actions UI or with `gh run download` if you want a local copy of the accumulated database.
+
+Caveats:
+- **Your repo is currently public.** The DB and token live in GitHub Actions *caches*, not in git
+  history, but collaborators with write access can restore them. If your listening history is
+  sensitive, **make the repo private** before enabling this.
+- GitHub schedules are best-effort and may be delayed; scheduled workflows can be disabled after
+  ~60 days with no repository activity (a commit or manual run re-enables them).
+- The cache step writes a new entry every run and restores the newest previous one; GitHub evicts
+  caches after inactivity, so keep the schedule alive.
+
+## 4. Import Extended Streaming History
+
+1. Go to <https://www.spotify.com/account/privacy/> → request **Extended streaming history**.
+2. Spotify emails a ZIP, usually within a few days (~30 days at peak times).
+3. Unzip it into the `data/` folder of this repo. You should see files like
+   `Streaming_History_Audio_2020-2023_0.json`.
+4. Run:
+   ```bash
+   python import_extended_history.py data
+   ```
+
+Options:
+
+```bash
+python import_extended_history.py data --exclude-skips        # drop plays < 30 s
+python import_extended_history.py data --min-ms 30000         # choose the threshold
+python import_extended_history.py data --keep-missing-uri     # keep podcasts/local files
+python import_extended_history.py data --prefer-extended      # replace API durations with real ones
+python import_extended_history.py data --dry-run              # parse only, no writes
+```
+
+- Rows with no `spotify_track_uri` are skipped by default. `--keep-missing-uri` keeps them with a
+  deterministic synthetic key and `(unknown artist/track/album)` labels.
+- `--prefer-extended` is useful when the poller already stored an overlapping play: Spotify's
+  recently-played endpoint only gives `track.duration_ms`, while the GDPR export contains the
+  **real** `ms_played`. This flag replaces those API durations without creating duplicates.
+- Re-running the importer is always safe thanks to `INSERT OR IGNORE`.
+
+## 5. Dashboard
+
+```bash
+streamlit run dashboard.py
+```
+
+Open <http://localhost:8501> (Streamlit itself may use `localhost` — that's fine; only the
+Spotify OAuth redirect requires `127.0.0.1`).
+
+The dashboard provides:
+
+- Total streams, total hours, total minutes, unique tracks
+- Top **tracks**, **artists**, and **albums** by both play count and total minutes played
+- Date filters: Last 7 days, Last 30 days, Year-to-date, All time
+- Source filter (`api` / `extended_history`), configurable timezone (IANA), refresh button
+- Listening clock: streams by hour, by weekday, and a day × hour heatmap; minutes per day
+- Recent stream log with CSV download
+
+## Database schema
+
+`spotify_history.db` contains one unified table:
+
+```sql
+CREATE TABLE streams (
+    played_at    TEXT NOT NULL,          -- ISO-8601 UTC, second precision
+    track_uri    TEXT NOT NULL,
+    track_name   TEXT,
+    artist_name  TEXT,
+    album_name   TEXT,
+    ms_played    INTEGER NOT NULL,
+    source       TEXT NOT NULL CHECK (source IN ('api', 'extended_history')),
+    PRIMARY KEY (played_at, track_uri)
+);
+```
+
+Both sources are normalized to the same UTC timestamp format, so a play seen by the API and
+later found in the GDPR export collapses into one row via `INSERT OR IGNORE`.
+
+## Scripts
+
+| Script | Purpose |
+| --- | --- |
+| `setup_auth.py` | Create `.env`, authorize once, cache refresh token |
+| `poll_recent.py` | Fetch last 50 plays → `streams` (schedule every 30 min) |
+| `fetch_current_tops.py` | Save ranked top track/artist snapshots to `data/tops/` |
+| `import_extended_history.py` | Bulk-import GDPR JSON exports |
+| `dashboard.py` | Local Streamlit stats app |
+| `spotify_history/` | Shared config, DB layer, retry/time helpers |
+
+```bash
+python fetch_current_tops.py --limit 20
+```
+
+## Troubleshooting
+
+- **"No usable Spotify token"** — run `python setup_auth.py` on the machine that will run the scripts.
+- **`Redirect URI not secure` / `INVALID_CLIENT`** — use exactly `http://127.0.0.1:8888/callback`
+  in `.env` **and** in the Spotify app settings. `localhost` is rejected.
+- **"Could not refresh the cached token"** — the refresh token was revoked or expired; re-run
+  `python setup_auth.py --force` (and update `SPOTIPY_CACHE_JSON` if using Actions).
+- **HTTP 429 / temporary 5xx** — scripts back off automatically and honour `Retry-After`.
+- **No rows in dashboard** — check the sidebar date range/source and that the DB path is correct;
+  run `python poll_recent.py` or the importer first.
+- **Zero listening minutes for API rows** — expected: the API exposes track duration, not actual
+  play time. The GDPR import (optionally with `--prefer-extended`) supplies real durations.
+- **Windows timezone names** — `tzdata` is included in `requirements.txt` so IANA names work.
+
+## Privacy
+
+`.env`, `.cache`, `*.db`, and `data/*` are gitignored. Never commit credentials, tokens, the
+database, or your raw streaming history. This project sends requests only to Spotify's official
+API; the dashboard and aggregation run entirely on your computer.
