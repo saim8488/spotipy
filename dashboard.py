@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import altair as alt
+import numpy as np
 import pandas as pd
 import streamlit as st
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -30,6 +31,8 @@ DAY_ORDER = [
 RANGES = ("Last 7 days", "Last 30 days", "Year-to-date", "All time")
 TOP_N = 100
 MIN_HEARD_MS = 30_000
+SCORE_TRACK_CAP = 15
+SCORE_MIN_MINUTES_PER_TRACK = 3
 
 st.set_page_config(page_title="Spotify Listening History", page_icon="🎧", layout="wide")
 
@@ -114,8 +117,13 @@ def album_table(
     mode: str,
     limit: int = TOP_N,
 ) -> pd.DataFrame:
-    """Album leaderboard grouped by artist + album, with single-song spam visible."""
-    columns = ["Cover", "Album", "Tracks heard", "Minutes", "Streams", "Top song %"]
+    """Album leaderboard grouped by artist + album, with a balanced whole-album score."""
+    base_columns = ["Cover", "Album", "Tracks heard", "Minutes", "Streams", "Top song %"]
+    columns = (
+        ["Cover", "Album", "Score", *base_columns[2:]]
+        if mode == "balance"
+        else base_columns
+    )
     work = frame.dropna(subset=["album_name"]).copy()
     if work.empty:
         return pd.DataFrame(columns=columns)
@@ -149,8 +157,33 @@ def album_table(
         lambda label: media.get(("album", album_names.get(label)))
     )
 
-    primary = "Tracks heard" if mode == "breadth" else "Minutes"
-    secondary = "Minutes" if mode == "breadth" else "Tracks heard"
+    capped = table["Tracks heard"].clip(upper=SCORE_TRACK_CAP)
+    spread = 1 - table["Top song %"] / 100
+    engagement = (
+        table["Minutes"] / (capped * SCORE_MIN_MINUTES_PER_TRACK)
+    ).replace([np.inf, -np.inf], 0).clip(upper=1).fillna(0)
+
+    def scaled_log(series: pd.Series) -> pd.Series:
+        ceiling = np.log1p(float(series.max()))
+        if ceiling <= 0:
+            return pd.Series(0.0, index=series.index)
+        return series.map(lambda value: np.log1p(float(value)) / ceiling)
+
+    cap_max = float(capped.max())
+    track_part = np.sqrt(capped) / np.sqrt(cap_max) if cap_max > 0 else 0.0
+    base = 100 * (
+        0.30 * scaled_log(table["Streams"])
+        + 0.40 * scaled_log(table["Minutes"])
+        + 0.30 * track_part
+    )
+    table["Score"] = (base * spread * engagement).round(1)
+
+    if mode == "balance":
+        primary, secondary = "Score", "Minutes"
+    elif mode == "breadth":
+        primary, secondary = "Tracks heard", "Minutes"
+    else:
+        primary, secondary = "Minutes", "Tracks heard"
     table = table.sort_values([primary, secondary], ascending=False).head(limit)
     return table[columns].reset_index(drop=True)
 
@@ -160,29 +193,34 @@ def show_albums(
     media: dict[tuple[str, str], str],
     limit: int = TOP_N,
 ) -> None:
-    """Show album breadth and total-time leaderboards side by side."""
+    """Show balanced, breadth, and total-time album leaderboards side by side."""
     st.subheader(f"Top {limit} albums")
+    balanced = album_table(frame, media, "balance", limit)
     breadth = album_table(frame, media, "breadth", limit)
     minutes = album_table(frame, media, "minutes", limit)
-    if breadth.empty:
+    if balanced.empty:
         st.caption("No data in this date range.")
         return
 
     st.caption(
-        "Albums are grouped by artist and album. 'Tracks heard' counts different songs played "
-        f"for at least {MIN_HEARD_MS // 1000} seconds, so replaying one song cannot inflate it. "
-        "'Top song %' shows how much one song drives the minutes figure."
+        "Albums are grouped by artist and album. **Score** (0–100) mixes plays (30%), "
+        "listening time (40%), and different tracks heard (30%, capped at "
+        f"{SCORE_TRACK_CAP}). It is reduced when one song dominates or when many tracks "
+        f"were only skimmed (<{SCORE_MIN_MINUTES_PER_TRACK} min each). 'Tracks heard' counts "
+        f"songs played ≥{MIN_HEARD_MS // 1000} s; 'Top song %' exposes single-song repetition."
     )
 
-    left, right = st.columns(2)
+    score_col, breadth_col, minutes_col = st.columns(3)
     for column, table, value, caption in (
-        (left, breadth, "Tracks heard", "By different tracks heard"),
-        (right, minutes, "Minutes", "By total minutes played"),
+        (score_col, balanced, "Score", "Balanced whole-album score"),
+        (breadth_col, breadth, "Tracks heard", "By different tracks heard"),
+        (minutes_col, minutes, "Minutes", "By total minutes played"),
     ):
         with column:
             st.caption(caption)
             config = {
                 "Cover": st.column_config.ImageColumn("Cover", width="small"),
+                "Score": st.column_config.NumberColumn("Score", format="%.1f"),
                 "Minutes": st.column_config.NumberColumn("Minutes", format="%.0f"),
                 "Top song %": st.column_config.NumberColumn("Top song %", format="%.0f%%"),
             }
