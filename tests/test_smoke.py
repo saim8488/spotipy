@@ -134,7 +134,9 @@ class ImporterTests(unittest.TestCase):
             self.path, exclude_skips=True, min_ms=30000, keep_missing_uri=False
         )
         self.assertEqual(len(rows), 1)
-        self.assertEqual(stats, {"read": 4, "no_uri": 1, "short": 1, "bad_ts": 1})
+        self.assertEqual(
+            stats, {"read": 4, "no_uri": 1, "short": 1, "bad_ts": 1, "too_old": 0}
+        )
 
     def test_keep_missing_uri_uses_synthetic_key(self) -> None:
         rows, _ = importer.parse_file(
@@ -143,6 +145,30 @@ class ImporterTests(unittest.TestCase):
         # valid play, podcast with synthetic URI, and short play (skips not excluded)
         self.assertEqual(len(rows), 3)
         self.assertTrue(any(row[1].startswith("spotify:unknown:") for row in rows))
+
+    def test_min_date_filters_bad_rows(self) -> None:
+        old = Path(self.tmp.name) / "Streaming_History_Audio_old.json"
+        old.write_text(
+            json.dumps(
+                [
+                    {
+                        "ts": "2009-08-16T19:08:36Z", "spotify_track_uri": "spotify:track:old",
+                        "master_metadata_track_name": "Old",
+                        "master_metadata_album_artist_name": "Artist", "ms_played": 120000,
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        rows, stats = importer.parse_file(
+            old,
+            exclude_skips=False,
+            min_ms=30000,
+            keep_missing_uri=False,
+            min_date="2020-01-01T00:00:00Z",
+        )
+        self.assertEqual(rows, [])
+        self.assertEqual(stats["too_old"], 1)
 
     def test_basic_export_format(self) -> None:
         basic = Path(self.tmp.name) / "StreamingHistory0.json"
@@ -164,7 +190,9 @@ class ImporterTests(unittest.TestCase):
             basic, exclude_skips=True, min_ms=30000, keep_missing_uri=False
         )
         self.assertEqual(len(rows), 1)
-        self.assertEqual(stats, {"read": 1, "no_uri": 1, "short": 0, "bad_ts": 0})
+        self.assertEqual(
+            stats, {"read": 1, "no_uri": 1, "short": 0, "bad_ts": 0, "too_old": 0}
+        )
         self.assertTrue(rows[0][1].startswith("spotify:unknown:"))
         self.assertEqual(rows[0][2], "Song")
         self.assertEqual(rows[0][3], "Artist")

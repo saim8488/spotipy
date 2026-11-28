@@ -49,6 +49,11 @@ def missing_entries(db_path: Path) -> tuple[dict[str, tuple[str, str | None]], l
     return wanted_tracks, wanted_artists
 
 
+def track_id(value: str | None) -> str:
+    """Accept either a Spotify URI or a bare track ID."""
+    return (value or "").rsplit(":", 1)[-1]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", default=str(DB_PATH), help="path to the SQLite database")
@@ -70,14 +75,37 @@ def main() -> int:
 
         sp = get_client()
         media_rows: list[tuple[str, str, str]] = []
+        lookup = {
+            track_id(uri): (name, album)
+            for uri, (name, album) in wanted_tracks.items()
+        }
+        batch_available: bool | None = None
 
         for batch_number, batch in enumerate(chunks(track_batch, 50), start=1):
-            result = api_call(f"tracks batch {batch_number}", sp.tracks, [uri for uri, _ in batch])
-            for track in result.get("tracks", []) or []:
+            ids = [track_id(uri) for uri, _ in batch if track_id(uri)]
+            tracks: list[dict] = []
+            if batch_available is None and ids:
+                try:
+                    api_call("tracks batch probe", sp.tracks, ids[:1])
+                    batch_available = True
+                except Exception:
+                    batch_available = False
+                    print("Batch track lookup unavailable; using single-track calls.")
+            if batch_available and ids:
+                result = api_call(f"tracks batch {batch_number}", sp.tracks, ids)
+                tracks = result.get("tracks", []) or []
+            else:
+                for tid in ids:
+                    try:
+                        tracks.append(api_call(f"track {tid}", sp.track, tid))
+                    except Exception as exc:
+                        print(f"  skipped track {tid}: {exc}")
+
+            for track in tracks:
                 cover = first_image((track.get("album") or {}).get("images"))
                 if not cover:
                     continue
-                name, album = wanted_tracks.get(track.get("uri"), (None, None))
+                name, album = lookup.get(track_id(track.get("uri")), (None, None))
                 if name:
                     media_rows.append(("track", name, cover))
                 if album:

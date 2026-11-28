@@ -45,10 +45,11 @@ No paid API plan, no cloud database, no hardcoded secrets.
      `Streaming_History_Audio_*.json` files into `data/` (this can take days).
    Then run:
    ```bash
-   python import_extended_history.py data --dry-run
-   python import_extended_history.py data
+   python import_extended_history.py data --min-date 2020-01-01 --dry-run
+   python import_extended_history.py data --min-date 2020-01-01
    ```
-   Both JSON formats are supported; overlaps with the poller are deduplicated.
+   Both JSON formats are supported; overlaps with the poller are deduplicated. Adjust
+   `--min-date` to your account-creation year if Spotify included impossible old rows.
    Optionally backfill covers/photos for older rows with `python fetch_artwork.py`.
 6. **View the dashboard**:
    ```bash
@@ -231,6 +232,7 @@ Options:
 ```bash
 python import_extended_history.py data --exclude-skips        # drop plays < 30 s
 python import_extended_history.py data --min-ms 30000         # choose the threshold
+python import_extended_history.py data --min-date 2020-01-01  # drop bad pre-account rows
 python import_extended_history.py data --keep-missing-uri     # keep podcasts/local files
 python import_extended_history.py data --prefer-extended      # replace API durations with real ones
 python import_extended_history.py data --dry-run              # parse only, no writes
@@ -238,6 +240,8 @@ python import_extended_history.py data --dry-run              # parse only, no w
 
 - Rows with no `spotify_track_uri` are skipped by default. `--keep-missing-uri` keeps them with a
   deterministic synthetic key and `(unknown artist/track/album)` labels.
+- `--min-date` drops impossible rows from Spotify's export (some exports contain a handful of
+  timestamps from before the account existed). Use your account-creation year.
 - `--prefer-extended` is useful when the poller already stored an overlapping play: Spotify's
   recently-played endpoint only gives `track.duration_ms`, while the GDPR export contains the
   **real** `ms_played`. This flag replaces those API durations without creating duplicates.

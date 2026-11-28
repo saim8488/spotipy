@@ -50,9 +50,10 @@ def parse_file(
     exclude_skips: bool,
     min_ms: int,
     keep_missing_uri: bool,
+    min_date: str | None = None,
 ) -> tuple[list[tuple[Any, ...]], dict[str, int]]:
     """Return normalized rows plus per-file skip counters."""
-    stats = {"read": 0, "no_uri": 0, "short": 0, "bad_ts": 0}
+    stats = {"read": 0, "no_uri": 0, "short": 0, "bad_ts": 0, "too_old": 0}
 
     with path.open("r", encoding="utf-8") as handle:
         payload = json.load(handle)
@@ -100,6 +101,13 @@ def parse_file(
     timestamps = timestamps[~bad_ts]
     duration = duration[~bad_ts]
 
+    if min_date:
+        too_old = timestamps < min_date
+        stats["too_old"] = int(too_old.sum())
+        frame = frame[~too_old]
+        timestamps = timestamps[~too_old]
+        duration = duration[~too_old]
+
     rows: list[tuple[Any, ...]] = []
     for (_, record), timestamp, ms in zip(frame.iterrows(), timestamps, duration):
         track_name = clean_text(record[NAME_COL])
@@ -138,6 +146,11 @@ def main() -> int:
     )
     parser.add_argument("--min-ms", type=int, default=30000, help="short-play threshold")
     parser.add_argument(
+        "--min-date",
+        default=None,
+        help="ignore plays before this UTC date (YYYY-MM-DD); useful for bad export rows",
+    )
+    parser.add_argument(
         "--keep-missing-uri",
         action="store_true",
         help="keep podcasts/local files with a deterministic synthetic URI",
@@ -151,6 +164,13 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="parse but do not write")
     args = parser.parse_args()
 
+    min_date = None
+    if args.min_date:
+        min_date = normalize_utc_timestamp(args.min_date)
+        if not min_date:
+            print(f"Invalid --min-date: {args.min_date}", file=sys.stderr)
+            return 1
+
     folder = Path(args.folder).expanduser()
     files = find_files(folder, recursive=not args.no_recursive)
     if not files:
@@ -162,7 +182,10 @@ def main() -> int:
         )
         return 1
 
-    totals = {"read": 0, "no_uri": 0, "short": 0, "bad_ts": 0, "prepared": 0, "written": 0}
+    totals = {
+        "read": 0, "no_uri": 0, "short": 0, "bad_ts": 0,
+        "too_old": 0, "prepared": 0, "written": 0,
+    }
     for path in files:
         try:
             rows, stats = parse_file(
@@ -170,6 +193,7 @@ def main() -> int:
                 exclude_skips=args.exclude_skips,
                 min_ms=args.min_ms,
                 keep_missing_uri=args.keep_missing_uri,
+                min_date=min_date,
             )
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f"Warning: could not parse {path}: {exc}", file=sys.stderr)
@@ -191,6 +215,7 @@ def main() -> int:
     print(f"  Skipped (no track URI):      {totals['no_uri']:,}")
     print(f"  Skipped (shorter than min):  {totals['short']:,}")
     print(f"  Skipped (invalid timestamp): {totals['bad_ts']:,}")
+    print(f"  Skipped (before --min-date): {totals['too_old']:,}")
     print(f"  Rows prepared:               {totals['prepared']:,}")
     if args.dry_run:
         print("  Dry run: nothing was written.")
