@@ -16,7 +16,12 @@ import streamlit as st
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from spotify_history.config import DB_PATH
-from spotify_history.db import connect, load_media as db_load_media
+from spotify_history.db import (
+    connect,
+    count_streams,
+    db_fingerprint,
+    load_media as db_load_media,
+)
 
 ISO_UTC = "%Y-%m-%dT%H:%M:%SZ"
 DAY_ORDER = [
@@ -27,8 +32,10 @@ RANGES = ("Last 7 days", "Last 30 days", "Year-to-date", "All time")
 st.set_page_config(page_title="Spotify Listening History", page_icon="🎧", layout="wide")
 
 
-@st.cache_data(ttl=60, show_spinner="Reading SQLite database…")
-def load_streams(db_path: str, start_iso: str | None) -> pd.DataFrame:
+@st.cache_data(ttl=120, show_spinner="Reading SQLite database…")
+def load_streams(
+    db_path: str, start_iso: str | None, fingerprint: tuple[tuple[int, int], ...]
+) -> pd.DataFrame:
     """Read streams from SQLite; a missing database yields an empty frame."""
     path = Path(db_path).expanduser()
     if not path.exists():
@@ -49,8 +56,10 @@ def load_streams(db_path: str, start_iso: str | None) -> pd.DataFrame:
         conn.close()
 
 
-@st.cache_data(ttl=60, show_spinner="Loading artwork…")
-def load_artwork(db_path: str) -> dict[tuple[str, str], str]:
+@st.cache_data(ttl=120, show_spinner="Loading artwork…")
+def load_artwork(
+    db_path: str, fingerprint: tuple[tuple[int, int], ...]
+) -> dict[tuple[str, str], str]:
     """Cached album covers / artist photos from the media table."""
     return db_load_media(db_path)
 
@@ -134,201 +143,212 @@ def show_rankings(
 st.title("🎧 Spotify listening history")
 st.caption("Local stats from your SQLite database — no account, no upload, no subscription.")
 
+date_range = st.segmented_control("Date range", RANGES, default="All time")
+st.caption("Changes apply instantly; data refreshes automatically every minute.")
+
 with st.sidebar:
-    st.header("Filters")
+    st.header("Other filters")
     db_path = st.text_input("Database path", value=str(DB_PATH))
-    date_range = st.radio("Date range", RANGES, index=3)
     source_filter = st.selectbox("Source", ("All", "api", "extended_history"))
     tz_name = st.text_input("Timezone (IANA)", value="UTC", help="e.g. UTC, America/New_York, Asia/Kolkata")
     recent_rows = st.slider("Recent log rows", min_value=25, max_value=500, value=100, step=25)
-    if st.button("Refresh data"):
-        st.cache_data.clear()
-        st.rerun()
 
-now = datetime.now(timezone.utc)
-if date_range == "Last 7 days":
-    start = now - timedelta(days=7)
-elif date_range == "Last 30 days":
-    start = now - timedelta(days=30)
-elif date_range == "Year-to-date":
-    start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-else:
-    start = None
-start_iso = start.strftime(ISO_UTC) if start else None
 
-df = load_streams(db_path, start_iso)
-media = load_artwork(db_path)
-if df.empty:
-    st.info(
-        "No streams found. Run `python setup_auth.py`, then `python poll_recent.py` "
-        "(and `python import_extended_history.py data` for your GDPR export), "
-        "or adjust the filters/database path in the sidebar."
-    )
-    st.stop()
+@st.fragment(run_every="1m")
+def render_stats() -> None:
+    now = datetime.now(timezone.utc)
+    if date_range == "Last 7 days":
+        start = now - timedelta(days=7)
+    elif date_range == "Last 30 days":
+        start = now - timedelta(days=30)
+    elif date_range == "Year-to-date":
+        start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+    else:
+        start = None
+    start_iso = start.strftime(ISO_UTC) if start else None
 
-if source_filter != "All":
-    df = df[df["source"] == source_filter].copy()
-if df.empty:
-    st.info(f"No rows from source '{source_filter}' in this date range.")
-    st.stop()
-
-try:
-    tz = ZoneInfo(tz_name.strip() or "UTC")
-except (ZoneInfoNotFoundError, ValueError):
-    st.sidebar.warning(f"Unknown timezone '{tz_name}'; showing UTC.")
-    tz = ZoneInfo("UTC")
-
-frame = df.copy()
-frame["played_dt"] = pd.to_datetime(frame["played_at"], utc=True, errors="coerce")
-frame["local_dt"] = frame["played_dt"].dt.tz_convert(tz)
-frame["hour"] = frame["local_dt"].dt.hour
-frame["day"] = pd.Categorical(
-    frame["local_dt"].dt.day_name(), categories=DAY_ORDER, ordered=True
-)
-frame["_minutes"] = pd.to_numeric(frame["ms_played"], errors="coerce").fillna(0) / 60_000
-
-total_minutes = float(frame["_minutes"].sum())
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Streams", f"{len(frame):,}")
-m2.metric("Total listening", f"{total_minutes / 60:,.1f} h")
-m3.metric("Total minutes", f"{total_minutes:,.0f} min")
-m4.metric("Unique tracks", f"{frame['track_uri'].nunique():,}")
-st.caption(
-    "Times are shown in "
-    f"{tz_name.strip() or 'UTC'}. API rows store the track duration as ms_played; "
-    "imported history stores the actual time listened."
-)
-
-recent_covers: list = []
-seen_albums: set[str] = set()
-for _, row in frame.iterrows():
-    album = row["album_name"]
-    if not isinstance(album, str) or album in seen_albums:
-        continue
-    url = media.get(("album", album))
-    if url:
-        seen_albums.add(album)
-        recent_covers.append((row["track_name"], url))
-    if len(recent_covers) == 6:
-        break
-if recent_covers:
-    st.caption("Recent covers")
-    cover_columns = st.columns(len(recent_covers))
-    for column, (title, url) in zip(cover_columns, recent_covers):
-        column.image(url, width=110, caption=title)
-
-tabs = st.tabs(["Tracks", "Artists", "Albums", "Activity clock", "Recent streams", "Data info"])
-with tabs[0]:
-    show_rankings(frame, "track_name", "tracks", media)
-with tabs[1]:
-    show_rankings(frame, "artist_name", "artists", media)
-with tabs[2]:
-    show_rankings(frame, "album_name", "albums", media)
-
-with tabs[3]:
-    st.subheader("Listening activity")
-    hourly = (
-        frame.groupby("hour").size().reindex(range(24), fill_value=0)
-        .rename("Streams").reset_index()
-    )
-    daily_names = (
-        frame.groupby("day", observed=True).size().rename("Streams").reset_index()
-    )
-    left, right = st.columns(2)
-    with left:
-        st.caption("Streams by hour of day")
-        st.altair_chart(
-            alt.Chart(hourly).mark_bar(color="#1DB954").encode(
-                x=alt.X("hour:O", title="Hour"), y=alt.Y("Streams:Q")
-            ).properties(height=240),
-            width="stretch",
+    fingerprint = db_fingerprint(db_path)
+    df = load_streams(db_path, start_iso, fingerprint)
+    media = load_artwork(db_path, fingerprint)
+    if df.empty:
+        st.info(
+            "No streams found. Run `python setup_auth.py`, then `python poll_recent.py` "
+            "(and `python import_extended_history.py data` for your GDPR export), "
+            "or adjust the filters/database path in the sidebar."
         )
-    with right:
-        st.caption("Streams by day of week")
-        st.altair_chart(
-            alt.Chart(daily_names).mark_bar(color="#1DB954").encode(
-                x=alt.X("day:N", sort=DAY_ORDER, title=None), y=alt.Y("Streams:Q")
-            ).properties(height=240),
-            width="stretch",
-        )
+        st.stop()
 
-    st.caption("Streaming heatmap (day × hour)")
-    heatmap = (
-        frame.groupby(["day", "hour"], observed=True).size().reset_index(name="Streams")
-    )
-    st.altair_chart(
-        alt.Chart(heatmap).mark_rect().encode(
-            x=alt.X("hour:O", title="Hour of day"),
-            y=alt.Y("day:N", sort=DAY_ORDER, title=None),
-            color=alt.Color("Streams:Q", scale=alt.Scale(scheme="greens")),
-            tooltip=[
-                alt.Tooltip("day:N"),
-                alt.Tooltip("hour:O"),
-                alt.Tooltip("Streams:Q"),
-            ],
-        ).properties(height=280),
-        width="stretch",
-    )
+    if source_filter != "All":
+        df = df[df["source"] == source_filter].copy()
+    if df.empty:
+        st.info(f"No rows from source '{source_filter}' in this date range.")
+        st.stop()
 
-    by_day = (
-        frame.assign(day_date=frame["local_dt"].dt.date)
-        .groupby("day_date")["_minutes"].sum().reset_index(name="Minutes")
-    )
-    st.caption("Minutes listened per day")
-    st.line_chart(by_day.set_index("day_date"), height=240)
+    try:
+        tz = ZoneInfo(tz_name.strip() or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        st.sidebar.warning(f"Unknown timezone '{tz_name}'; showing UTC.")
+        tz = ZoneInfo("UTC")
 
-with tabs[4]:
-    st.subheader("Recent stream log")
-    recent = frame.sort_values("played_dt", ascending=False).head(recent_rows).copy()
-    recent["Played at"] = recent["local_dt"].dt.strftime("%Y-%m-%d %H:%M")
-    recent["Minutes"] = recent["_minutes"].round(2)
-    recent["Cover"] = recent["album_name"].map(
-        lambda album: media.get(("album", album)) if isinstance(album, str) else None
+    frame = df.copy()
+    frame["played_dt"] = pd.to_datetime(frame["played_at"], utc=True, errors="coerce")
+    frame["local_dt"] = frame["played_dt"].dt.tz_convert(tz)
+    frame["hour"] = frame["local_dt"].dt.hour
+    frame["day"] = pd.Categorical(
+        frame["local_dt"].dt.day_name(), categories=DAY_ORDER, ordered=True
     )
-    recent["Artist photo"] = recent["artist_name"].map(
-        lambda artist: media.get(("artist", artist)) if isinstance(artist, str) else None
-    )
-    view = recent[
-        ["Cover", "Artist photo", "Played at", "track_name", "artist_name",
-         "album_name", "Minutes", "source"]
-    ].rename(
-        columns={
-            "track_name": "Track",
-            "artist_name": "Artist",
-            "album_name": "Album",
-            "source": "Source",
-        }
-    )
-    st.dataframe(
-        view,
-        hide_index=True,
-        width="stretch",
-        column_config={
-            "Cover": st.column_config.ImageColumn("Cover", width="small"),
-            "Artist photo": st.column_config.ImageColumn("Artist", width="small"),
-            "Minutes": st.column_config.NumberColumn("Minutes", format="%.2f"),
-        },
-    )
-    st.download_button(
-        "Download visible rows as CSV",
-        data=view.drop(columns=["Cover", "Artist photo"]).to_csv(index=False).encode("utf-8"),
-        file_name="spotify_streams.csv",
-        mime="text/csv",
-    )
+    frame["_minutes"] = pd.to_numeric(frame["ms_played"], errors="coerce").fillna(0) / 60_000
 
-with tabs[5]:
-    st.subheader("Data info")
-    st.write(f"**Database:** `{db_path}`")
-    st.write(
-        f"**Rows in view:** {len(frame):,} · "
-        f"**Earliest:** {frame['played_at'].min()} · "
-        f"**Latest:** {frame['played_at'].max()}"
-    )
-    source_counts = (
-        frame["source"].value_counts().rename_axis("Source").reset_index(name="Streams")
-    )
-    st.dataframe(source_counts, hide_index=True, width="stretch")
+    total_minutes = float(frame["_minutes"].sum())
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Streams", f"{len(frame):,}")
+    m2.metric("Total listening", f"{total_minutes / 60:,.1f} h")
+    m3.metric("Total minutes", f"{total_minutes:,.0f} min")
+    m4.metric("Unique tracks", f"{frame['track_uri'].nunique():,}")
     st.caption(
-        "Deduplication key: (played_at, track_uri). Overlapping plays from the API "
-        "and Extended Streaming History appear only once."
+        "Times are shown in "
+        f"{tz_name.strip() or 'UTC'}. API rows store the track duration as ms_played; "
+        "imported history stores the actual time listened."
     )
+    if count_streams(db_path) < 100:
+        st.info(
+            "Only a few streams are stored so far. The 30-minute poller keeps adding new "
+            "plays, and importing your Extended Streaming History will fill the longer ranges.",
+            icon="ℹ️",
+        )
+
+    recent_covers: list = []
+    seen_albums: set[str] = set()
+    for _, row in frame.iterrows():
+        album = row["album_name"]
+        if not isinstance(album, str) or album in seen_albums:
+            continue
+        url = media.get(("album", album))
+        if url:
+            seen_albums.add(album)
+            recent_covers.append((row["track_name"], url))
+        if len(recent_covers) == 6:
+            break
+    if recent_covers:
+        st.caption("Recent covers")
+        cover_columns = st.columns(len(recent_covers))
+        for column, (title, url) in zip(cover_columns, recent_covers):
+            column.image(url, width=110, caption=title)
+
+    tabs = st.tabs(["Tracks", "Artists", "Albums", "Activity clock", "Recent streams", "Data info"])
+    with tabs[0]:
+        show_rankings(frame, "track_name", "tracks", media)
+    with tabs[1]:
+        show_rankings(frame, "artist_name", "artists", media)
+    with tabs[2]:
+        show_rankings(frame, "album_name", "albums", media)
+
+    with tabs[3]:
+        st.subheader("Listening activity")
+        hourly = (
+            frame.groupby("hour").size().reindex(range(24), fill_value=0)
+            .rename("Streams").reset_index()
+        )
+        daily_names = (
+            frame.groupby("day", observed=True).size().rename("Streams").reset_index()
+        )
+        left, right = st.columns(2)
+        with left:
+            st.caption("Streams by hour of day")
+            st.altair_chart(
+                alt.Chart(hourly).mark_bar(color="#1DB954").encode(
+                    x=alt.X("hour:O", title="Hour"), y=alt.Y("Streams:Q")
+                ).properties(height=240),
+                width="stretch",
+            )
+        with right:
+            st.caption("Streams by day of week")
+            st.altair_chart(
+                alt.Chart(daily_names).mark_bar(color="#1DB954").encode(
+                    x=alt.X("day:N", sort=DAY_ORDER, title=None), y=alt.Y("Streams:Q")
+                ).properties(height=240),
+                width="stretch",
+            )
+
+        st.caption("Streaming heatmap (day × hour)")
+        heatmap = (
+            frame.groupby(["day", "hour"], observed=True).size().reset_index(name="Streams")
+        )
+        st.altair_chart(
+            alt.Chart(heatmap).mark_rect().encode(
+                x=alt.X("hour:O", title="Hour of day"),
+                y=alt.Y("day:N", sort=DAY_ORDER, title=None),
+                color=alt.Color("Streams:Q", scale=alt.Scale(scheme="greens")),
+                tooltip=[
+                    alt.Tooltip("day:N"),
+                    alt.Tooltip("hour:O"),
+                    alt.Tooltip("Streams:Q"),
+                ],
+            ).properties(height=280),
+            width="stretch",
+        )
+
+        by_day = (
+            frame.assign(day_date=frame["local_dt"].dt.date)
+            .groupby("day_date")["_minutes"].sum().reset_index(name="Minutes")
+        )
+        st.caption("Minutes listened per day")
+        st.line_chart(by_day.set_index("day_date"), height=240)
+
+    with tabs[4]:
+        st.subheader("Recent stream log")
+        recent = frame.sort_values("played_dt", ascending=False).head(recent_rows).copy()
+        recent["Played at"] = recent["local_dt"].dt.strftime("%Y-%m-%d %H:%M")
+        recent["Minutes"] = recent["_minutes"].round(2)
+        recent["Cover"] = recent["album_name"].map(
+            lambda album: media.get(("album", album)) if isinstance(album, str) else None
+        )
+        recent["Artist photo"] = recent["artist_name"].map(
+            lambda artist: media.get(("artist", artist)) if isinstance(artist, str) else None
+        )
+        view = recent[
+            ["Cover", "Artist photo", "Played at", "track_name", "artist_name",
+             "album_name", "Minutes", "source"]
+        ].rename(
+            columns={
+                "track_name": "Track",
+                "artist_name": "Artist",
+                "album_name": "Album",
+                "source": "Source",
+            }
+        )
+        st.dataframe(
+            view,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Cover": st.column_config.ImageColumn("Cover", width="small"),
+                "Artist photo": st.column_config.ImageColumn("Artist", width="small"),
+                "Minutes": st.column_config.NumberColumn("Minutes", format="%.2f"),
+            },
+        )
+        st.download_button(
+            "Download visible rows as CSV",
+            data=view.drop(columns=["Cover", "Artist photo"]).to_csv(index=False).encode("utf-8"),
+            file_name="spotify_streams.csv",
+            mime="text/csv",
+        )
+
+    with tabs[5]:
+        st.subheader("Data info")
+        st.write(f"**Database:** `{db_path}`")
+        st.write(
+            f"**Rows in view:** {len(frame):,} · "
+            f"**Earliest:** {frame['played_at'].min()} · "
+            f"**Latest:** {frame['played_at'].max()}"
+        )
+        source_counts = (
+            frame["source"].value_counts().rename_axis("Source").reset_index(name="Streams")
+        )
+        st.dataframe(source_counts, hide_index=True, width="stretch")
+        st.caption(
+            "Deduplication key: (played_at, track_uri). Overlapping plays from the API "
+            "and Extended Streaming History appear only once."
+        )
+
+render_stats()

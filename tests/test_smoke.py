@@ -14,7 +14,14 @@ import import_extended_history as importer
 import poll_recent
 import setup_auth
 from spotify_history.config import ConfigError
-from spotify_history.db import connect, insert_streams, load_media, make_stream, upsert_media
+from spotify_history.db import (
+    connect,
+    db_fingerprint,
+    insert_streams,
+    load_media,
+    make_stream,
+    upsert_media,
+)
 from spotify_history.utils import artwork_from_track, normalize_utc_timestamp
 
 
@@ -40,6 +47,16 @@ class DatabaseTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def test_db_fingerprint_changes_on_write(self) -> None:
+        before = db_fingerprint(self.db)
+        self.assertEqual(db_fingerprint(self.db), before)
+        row = make_stream(
+            "2024-01-02T03:04:05Z", "spotify:track:1", "Song", "Artist", "Album",
+            180000, "api",
+        )
+        insert_streams([row], db_path=self.db)
+        self.assertNotEqual(db_fingerprint(self.db), before)
 
     def test_dedupe(self) -> None:
         row = make_stream(

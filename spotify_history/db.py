@@ -90,6 +90,17 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
         conn.close()
 
 
+def db_fingerprint(db_path: Path | str = DB_PATH) -> tuple[tuple[int, int], ...]:
+    """Size + mtime of the DB and WAL files; a change busts dashboard caches."""
+    path = Path(db_path).expanduser()
+    fingerprint: list[tuple[int, int]] = []
+    for candidate in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
+        if candidate.exists():
+            stat = candidate.stat()
+            fingerprint.append((stat.st_size, stat.st_mtime_ns))
+    return tuple(fingerprint) or ((0, 0),)
+
+
 def make_stream(
     played_at: Any,
     track_uri: Any,

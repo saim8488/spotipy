@@ -250,8 +250,9 @@ The dashboard provides:
 
 - Total streams, total hours, total minutes, unique tracks
 - Top **tracks**, **artists**, and **albums** by both play count and total minutes played
-- Date filters: Last 7 days, Last 30 days, Year-to-date, All time
-- Source filter (`api` / `extended_history`), configurable timezone (IANA), refresh button
+- Date range selector **on the page**: Last 7 days, Last 30 days, Year-to-date, All time
+  (changes apply instantly; data also refreshes automatically every minute)
+- Source filter (`api` / `extended_history`) and configurable timezone (IANA) in the sidebar
 - Listening clock: streams by hour, by weekday, and a day × hour heatmap; minutes per day
 - Recent stream log with album covers and artist photos, plus CSV download
 - Artwork is cached locally in the `media` table from API responses; `fetch_artwork.py`
@@ -305,8 +306,9 @@ python fetch_current_tops.py --limit 20
 - **"Could not refresh the cached token"** — the refresh token was revoked or expired; re-run
   `python setup_auth.py --force` (and update `SPOTIPY_CACHE_JSON` if using Actions).
 - **HTTP 429 / temporary 5xx** — scripts back off automatically and honour `Retry-After`.
-- **No rows in dashboard** — check the sidebar date range/source and that the DB path is correct;
-  run `python poll_recent.py` or the importer first.
+- **No rows in dashboard** — check the on-page date range, sidebar source, and DB path; run
+  `python poll_recent.py` or the importer first. If only recent plays appear, import your
+  Extended Streaming History — the API only exposes a rolling 50-item window.
 - **Zero listening minutes for API rows** — expected: the API exposes track duration, not actual
   play time. The GDPR import (optionally with `--prefer-extended`) supplies real durations.
 - **Windows timezone names** — `tzdata` is included in `requirements.txt` so IANA names work.
