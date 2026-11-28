@@ -1,0 +1,148 @@
+"""Offline smoke tests — no Spotify credentials or network required."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import import_extended_history as importer
+import poll_recent
+from spotify_history.db import connect, insert_streams, make_stream
+from spotify_history.utils import normalize_utc_timestamp
+
+
+class TimestampTests(unittest.TestCase):
+    def test_variants(self) -> None:
+        self.assertEqual(
+            normalize_utc_timestamp("2024-01-02T03:04:05Z"), "2024-01-02T03:04:05Z"
+        )
+        self.assertEqual(
+            normalize_utc_timestamp("2024-01-02T03:04:05.123Z"), "2024-01-02T03:04:05Z"
+        )
+        self.assertEqual(
+            normalize_utc_timestamp("2024-01-02T05:04:05+02:00"), "2024-01-02T03:04:05Z"
+        )
+        self.assertIsNone(normalize_utc_timestamp(""))
+        self.assertIsNone(normalize_utc_timestamp("not-a-date"))
+
+
+class DatabaseTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "test.db"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_dedupe(self) -> None:
+        row = make_stream(
+            "2024-01-02T03:04:05Z", "spotify:track:1", "Song", "Artist", "Album",
+            180000, "api",
+        )
+        self.assertEqual(insert_streams([row], db_path=self.db), 1)
+        self.assertEqual(insert_streams([row], db_path=self.db), 0)
+        conn = connect(self.db, readonly=True)
+        try:
+            with conn:
+                rows = conn.execute("SELECT source FROM streams").fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source"], "api")
+
+    def test_prefer_extended_updates_duration(self) -> None:
+        ts, uri = "2024-01-02T03:04:05Z", "spotify:track:1"
+        api_row = make_stream(ts, uri, "Song", "Artist", "Album", 180000, "api")
+        ext_row = make_stream(ts, uri, "Song", "Artist", "Album", 220000, "extended_history")
+        insert_streams([api_row], db_path=self.db)
+        self.assertEqual(insert_streams([ext_row], db_path=self.db), 0)
+        self.assertEqual(
+            insert_streams([ext_row], db_path=self.db, prefer_extended=True), 1
+        )
+        conn = connect(self.db, readonly=True)
+        try:
+            with conn:
+                row = conn.execute("SELECT source, ms_played FROM streams").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["source"], "extended_history")
+        self.assertEqual(row["ms_played"], 220000)
+
+
+class ImporterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "Streaming_History_Audio_test_0.json"
+        self.path.write_text(
+            json.dumps(
+                [
+                    {
+                        "ts": "2024-01-02T03:04:05Z", "spotify_track_uri": "spotify:track:1",
+                        "master_metadata_track_name": "Song",
+                        "master_metadata_album_artist_name": "Artist",
+                        "master_metadata_album_album_name": "Album", "ms_played": 200000,
+                    },
+                    {
+                        "ts": "2024-01-02T04:04:05Z", "spotify_track_uri": None,
+                        "master_metadata_track_name": "Podcast",
+                        "master_metadata_album_artist_name": "Host", "ms_played": 10000,
+                    },
+                    {
+                        "ts": "2024-01-02T05:04:05Z", "spotify_track_uri": "spotify:track:3",
+                        "master_metadata_track_name": "Skipped",
+                        "master_metadata_album_artist_name": "Artist", "ms_played": 10000,
+                    },
+                    {
+                        "ts": "oops", "spotify_track_uri": "spotify:track:4",
+                        "master_metadata_track_name": "Broken",
+                        "master_metadata_album_artist_name": "Artist", "ms_played": 120000,
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_filters(self) -> None:
+        rows, stats = importer.parse_file(
+            self.path, exclude_skips=True, min_ms=30000, keep_missing_uri=False
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(stats, {"read": 4, "no_uri": 1, "short": 1, "bad_ts": 1})
+
+    def test_keep_missing_uri_uses_synthetic_key(self) -> None:
+        rows, _ = importer.parse_file(
+            self.path, exclude_skips=False, min_ms=30000, keep_missing_uri=True
+        )
+        # valid play, podcast with synthetic URI, and short play (skips not excluded)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(any(row[1].startswith("spotify:unknown:") for row in rows))
+
+
+class PollExtractionTests(unittest.TestCase):
+    def test_extract_row(self) -> None:
+        row = poll_recent.extract_row(
+            {
+                "played_at": "2024-01-02T03:04:05Z",
+                "track": {
+                    "uri": "spotify:track:1",
+                    "name": "Song",
+                    "artists": [{"name": "Artist"}],
+                    "album": {"name": "Album"},
+                    "duration_ms": 200000,
+                },
+            }
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "2024-01-02T03:04:05Z")
+        self.assertEqual(row[3], "Artist")
+        self.assertEqual(row[5], 200000)
+        self.assertEqual(row[6], "api")
+
+
+if __name__ == "__main__":
+    unittest.main()
