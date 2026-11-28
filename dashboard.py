@@ -1,0 +1,263 @@
+"""Local Streamlit dashboard for the unified Spotify listening database.
+
+Run with:  streamlit run dashboard.py
+Everything is computed locally from spotify_history.db; nothing is uploaded.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from spotify_history.config import DB_PATH
+from spotify_history.db import connect
+
+ISO_UTC = "%Y-%m-%dT%H:%M:%SZ"
+DAY_ORDER = [
+    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+]
+RANGES = ("Last 7 days", "Last 30 days", "Year-to-date", "All time")
+
+st.set_page_config(page_title="Spotify Listening History", page_icon="🎧", layout="wide")
+
+
+@st.cache_data(ttl=60, show_spinner="Reading SQLite database…")
+def load_streams(db_path: str, start_iso: str | None) -> pd.DataFrame:
+    """Read streams from SQLite; a missing database yields an empty frame."""
+    path = Path(db_path).expanduser()
+    if not path.exists():
+        return pd.DataFrame()
+    query = "SELECT * FROM streams"
+    params: tuple[str, ...] = ()
+    if start_iso:
+        query += " WHERE played_at >= ?"
+        params = (start_iso,)
+    query += " ORDER BY played_at DESC"
+    try:
+        conn = connect(path, readonly=True)
+    except sqlite3.OperationalError:
+        return pd.DataFrame()
+    with conn:
+        return pd.read_sql_query(query, conn, params=params)
+
+
+def ranked(frame: pd.DataFrame, key: str, mode: str) -> pd.DataFrame:
+    """Top 10 rows by stream count or by total minutes."""
+    if mode == "count":
+        table = frame.groupby(key, dropna=True).size().reset_index(name="Streams")
+        value = "Streams"
+    else:
+        table = frame.groupby(key, dropna=True)["_minutes"].sum().reset_index(name="Minutes")
+        value = "Minutes"
+    return table.sort_values(value, ascending=False).head(10).reset_index(drop=True)
+
+
+def bar_chart(table: pd.DataFrame, key: str, value: str) -> alt.Chart:
+    """Horizontal bar chart for a ranked table."""
+    return (
+        alt.Chart(table)
+        .mark_bar(color="#1DB954")
+        .encode(
+            x=alt.X(f"{value}:Q", title=value),
+            y=alt.Y(f"{key}:N", sort="-x", title=None),
+            tooltip=[
+                alt.Tooltip(f"{key}:N"),
+                alt.Tooltip(f"{value}:Q", format=",.1f"),
+            ],
+        )
+        .properties(height=320)
+    )
+
+
+def show_rankings(frame: pd.DataFrame, key: str, label: str) -> None:
+    """Show play-count and minutes leaderboards side by side."""
+    st.subheader(f"Top {label}")
+    count_table = ranked(frame, key, "count")
+    minute_table = ranked(frame, key, "minutes")
+    if count_table.empty:
+        st.caption("No data in this date range.")
+        return
+
+    left, right = st.columns(2)
+    for column, table, value, caption in (
+        (left, count_table, "Streams", "By play count"),
+        (right, minute_table, "Minutes", "By total minutes played"),
+    ):
+        with column:
+            st.caption(caption)
+            st.dataframe(table, hide_index=True, use_container_width=True)
+            st.altair_chart(bar_chart(table, key, value), use_container_width=True)
+
+
+st.title("🎧 Spotify listening history")
+st.caption("Local stats from your SQLite database — no account, no upload, no subscription.")
+
+with st.sidebar:
+    st.header("Filters")
+    db_path = st.text_input("Database path", value=str(DB_PATH))
+    date_range = st.radio("Date range", RANGES, index=3)
+    source_filter = st.selectbox("Source", ("All", "api", "extended_history"))
+    tz_name = st.text_input("Timezone (IANA)", value="UTC", help="e.g. UTC, America/New_York, Asia/Kolkata")
+    recent_rows = st.slider("Recent log rows", min_value=25, max_value=500, value=100, step=25)
+    if st.button("Refresh data"):
+        st.cache_data.clear()
+        st.rerun()
+
+now = datetime.now(timezone.utc)
+if date_range == "Last 7 days":
+    start = now - timedelta(days=7)
+elif date_range == "Last 30 days":
+    start = now - timedelta(days=30)
+elif date_range == "Year-to-date":
+    start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+else:
+    start = None
+start_iso = start.strftime(ISO_UTC) if start else None
+
+df = load_streams(db_path, start_iso)
+if df.empty:
+    st.info(
+        "No streams found. Run `python setup_auth.py`, then `python poll_recent.py` "
+        "(and `python import_extended_history.py data` for your GDPR export), "
+        "or adjust the filters/database path in the sidebar."
+    )
+    st.stop()
+
+if source_filter != "All":
+    df = df[df["source"] == source_filter].copy()
+if df.empty:
+    st.info(f"No rows from source '{source_filter}' in this date range.")
+    st.stop()
+
+try:
+    tz = ZoneInfo(tz_name.strip() or "UTC")
+except (ZoneInfoNotFoundError, ValueError):
+    st.sidebar.warning(f"Unknown timezone '{tz_name}'; showing UTC.")
+    tz = ZoneInfo("UTC")
+
+frame = df.copy()
+frame["played_dt"] = pd.to_datetime(frame["played_at"], utc=True, errors="coerce")
+frame["local_dt"] = frame["played_dt"].dt.tz_convert(tz)
+frame["hour"] = frame["local_dt"].dt.hour
+frame["day"] = pd.Categorical(
+    frame["local_dt"].dt.day_name(), categories=DAY_ORDER, ordered=True
+)
+frame["_minutes"] = pd.to_numeric(frame["ms_played"], errors="coerce").fillna(0) / 60_000
+
+total_minutes = float(frame["_minutes"].sum())
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Streams", f"{len(frame):,}")
+m2.metric("Total listening", f"{total_minutes / 60:,.1f} h")
+m3.metric("Total minutes", f"{total_minutes:,.0f} min")
+m4.metric("Unique tracks", f"{frame['track_uri'].nunique():,}")
+st.caption(
+    "Times are shown in "
+    f"{tz_name.strip() or 'UTC'}. API rows store the track duration as ms_played; "
+    "imported history stores the actual time listened."
+)
+
+tabs = st.tabs(["Tracks", "Artists", "Albums", "Activity clock", "Recent streams", "Data info"])
+with tabs[0]:
+    show_rankings(frame, "track_name", "tracks")
+with tabs[1]:
+    show_rankings(frame, "artist_name", "artists")
+with tabs[2]:
+    show_rankings(frame, "album_name", "albums")
+
+with tabs[3]:
+    st.subheader("Listening activity")
+    hourly = (
+        frame.groupby("hour").size().reindex(range(24), fill_value=0)
+        .rename("Streams").reset_index()
+    )
+    daily_names = (
+        frame.groupby("day", observed=True).size().rename("Streams").reset_index()
+    )
+    left, right = st.columns(2)
+    with left:
+        st.caption("Streams by hour of day")
+        st.altair_chart(
+            alt.Chart(hourly).mark_bar(color="#1DB954").encode(
+                x=alt.X("hour:O", title="Hour"), y=alt.Y("Streams:Q")
+            ).properties(height=240),
+            use_container_width=True,
+        )
+    with right:
+        st.caption("Streams by day of week")
+        st.altair_chart(
+            alt.Chart(daily_names).mark_bar(color="#1DB954").encode(
+                x=alt.X("day:N", sort=DAY_ORDER, title=None), y=alt.Y("Streams:Q")
+            ).properties(height=240),
+            use_container_width=True,
+        )
+
+    st.caption("Streaming heatmap (day × hour)")
+    heatmap = (
+        frame.groupby(["day", "hour"], observed=True).size().reset_index(name="Streams")
+    )
+    st.altair_chart(
+        alt.Chart(heatmap).mark_rect().encode(
+            x=alt.X("hour:O", title="Hour of day"),
+            y=alt.Y("day:N", sort=DAY_ORDER, title=None),
+            color=alt.Color("Streams:Q", scale=alt.Scale(scheme="greens")),
+            tooltip=[
+                alt.Tooltip("day:N"),
+                alt.Tooltip("hour:O"),
+                alt.Tooltip("Streams:Q"),
+            ],
+        ).properties(height=280),
+        use_container_width=True,
+    )
+
+    by_day = (
+        frame.assign(day_date=frame["local_dt"].dt.date)
+        .groupby("day_date")["_minutes"].sum().reset_index(name="Minutes")
+    )
+    st.caption("Minutes listened per day")
+    st.line_chart(by_day.set_index("day_date"), height=240)
+
+with tabs[4]:
+    st.subheader("Recent stream log")
+    recent = frame.sort_values("played_dt", ascending=False).head(recent_rows).copy()
+    recent["Played at"] = recent["local_dt"].dt.strftime("%Y-%m-%d %H:%M")
+    recent["Minutes"] = recent["_minutes"].round(2)
+    view = recent[
+        ["Played at", "track_name", "artist_name", "album_name", "Minutes", "source"]
+    ].rename(
+        columns={
+            "track_name": "Track",
+            "artist_name": "Artist",
+            "album_name": "Album",
+            "source": "Source",
+        }
+    )
+    st.dataframe(view, hide_index=True, use_container_width=True)
+    st.download_button(
+        "Download visible rows as CSV",
+        data=view.to_csv(index=False).encode("utf-8"),
+        file_name="spotify_streams.csv",
+        mime="text/csv",
+    )
+
+with tabs[5]:
+    st.subheader("Data info")
+    st.write(f"**Database:** `{db_path}`")
+    st.write(
+        f"**Rows in view:** {len(frame):,} · "
+        f"**Earliest:** {frame['played_at'].min()} · "
+        f"**Latest:** {frame['played_at'].max()}"
+    )
+    source_counts = (
+        frame["source"].value_counts().rename_axis("Source").reset_index(name="Streams")
+    )
+    st.dataframe(source_counts, hide_index=True, use_container_width=True)
+    st.caption(
+        "Deduplication key: (played_at, track_uri). Overlapping plays from the API "
+        "and Extended Streaming History appear only once."
+    )
