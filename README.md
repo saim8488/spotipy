@@ -4,8 +4,8 @@ A 100% free, local system that combines:
 
 - **Live API polling** (`spotipy`) of your last 50 recently played tracks
 - **Spotify Extended Streaming History** GDPR JSON exports
-- One deduplicated **SQLite** table (`streams`)
-- A clean **Streamlit** dashboard with stats similar to stats.fm Plus — running only on your machine
+- One deduplicated **SQLite** table (`streams`) plus a small `media` table for cached artwork
+- A clean **Streamlit** dashboard with stats and album covers/artist photos — running only on your machine
 
 No paid API plan, no cloud database, no hardcoded secrets.
 
@@ -43,6 +43,7 @@ No paid API plan, no cloud database, no hardcoded secrets.
    ```bash
    python import_extended_history.py data
    ```
+   Optionally backfill covers/photos for older rows with `python fetch_artwork.py`.
 6. **View the dashboard**:
    ```bash
    streamlit run dashboard.py
@@ -252,7 +253,9 @@ The dashboard provides:
 - Date filters: Last 7 days, Last 30 days, Year-to-date, All time
 - Source filter (`api` / `extended_history`), configurable timezone (IANA), refresh button
 - Listening clock: streams by hour, by weekday, and a day × hour heatmap; minutes per day
-- Recent stream log with CSV download
+- Recent stream log with album covers and artist photos, plus CSV download
+- Artwork is cached locally in the `media` table from API responses; `fetch_artwork.py`
+  backfills older/imported rows with a few extra read-only API calls
 
 ## Database schema
 
@@ -274,6 +277,9 @@ CREATE TABLE streams (
 Both sources are normalized to the same UTC timestamp format, so a play seen by the API and
 later found in the GDPR export collapses into one row via `INSERT OR IGNORE`.
 
+Image URLs are kept in a separate `media(kind, entity_key, image_url, updated_at)` table, so the
+`streams` schema above stays exactly as specified.
+
 ## Scripts
 
 | Script | Purpose |
@@ -282,6 +288,7 @@ later found in the GDPR export collapses into one row via `INSERT OR IGNORE`.
 | `poll_recent.py` | Fetch last 50 plays → `streams` (schedule every 30 min) |
 | `fetch_current_tops.py` | Save ranked top track/artist snapshots to `data/tops/` |
 | `import_extended_history.py` | Bulk-import GDPR JSON exports |
+| `fetch_artwork.py` | Backfill cached covers/photos for older rows |
 | `dashboard.py` | Local Streamlit stats app |
 | `workflow.template.yml` | Copy to `.github/workflows/poll_recent.yml` to enable free cron |
 | `spotify_history/` | Shared config, DB layer, retry/time helpers |

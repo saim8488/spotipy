@@ -16,7 +16,7 @@ import streamlit as st
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from spotify_history.config import DB_PATH
-from spotify_history.db import connect
+from spotify_history.db import connect, load_media as db_load_media
 
 ISO_UTC = "%Y-%m-%dT%H:%M:%SZ"
 DAY_ORDER = [
@@ -49,15 +49,39 @@ def load_streams(db_path: str, start_iso: str | None) -> pd.DataFrame:
         conn.close()
 
 
-def ranked(frame: pd.DataFrame, key: str, mode: str) -> pd.DataFrame:
-    """Top 10 rows by stream count or by total minutes."""
+@st.cache_data(ttl=60, show_spinner="Loading artwork…")
+def load_artwork(db_path: str) -> dict[tuple[str, str], str]:
+    """Cached album covers / artist photos from the media table."""
+    return db_load_media(db_path)
+
+
+def cover_for(key: str, name: str, frame: pd.DataFrame, media: dict) -> str | None:
+    """Look up an image URL for a ranked entity."""
+    if key == "artist_name":
+        return media.get(("artist", name))
+    if key == "album_name":
+        return media.get(("album", name))
+    # Tracks fall back to their album cover.
+    albums = frame.groupby("track_name", dropna=True)["album_name"].first()
+    album = albums.get(name)
+    return media.get(("track", name)) or (
+        media.get(("album", album)) if isinstance(album, str) else None
+    )
+
+
+def ranked(
+    frame: pd.DataFrame, key: str, mode: str, media: dict[tuple[str, str], str]
+) -> pd.DataFrame:
+    """Top 10 rows by stream count or by total minutes, with artwork URLs."""
     if mode == "count":
         table = frame.groupby(key, dropna=True).size().reset_index(name="Streams")
         value = "Streams"
     else:
         table = frame.groupby(key, dropna=True)["_minutes"].sum().reset_index(name="Minutes")
         value = "Minutes"
-    return table.sort_values(value, ascending=False).head(10).reset_index(drop=True)
+    table = table.sort_values(value, ascending=False).head(10).reset_index(drop=True)
+    table.insert(0, "Cover", [cover_for(key, name, frame, media) for name in table[key]])
+    return table
 
 
 def bar_chart(table: pd.DataFrame, key: str, value: str) -> alt.Chart:
@@ -77,11 +101,13 @@ def bar_chart(table: pd.DataFrame, key: str, value: str) -> alt.Chart:
     )
 
 
-def show_rankings(frame: pd.DataFrame, key: str, label: str) -> None:
+def show_rankings(
+    frame: pd.DataFrame, key: str, label: str, media: dict[tuple[str, str], str]
+) -> None:
     """Show play-count and minutes leaderboards side by side."""
     st.subheader(f"Top {label}")
-    count_table = ranked(frame, key, "count")
-    minute_table = ranked(frame, key, "minutes")
+    count_table = ranked(frame, key, "count", media)
+    minute_table = ranked(frame, key, "minutes", media)
     if count_table.empty:
         st.caption("No data in this date range.")
         return
@@ -93,7 +119,15 @@ def show_rankings(frame: pd.DataFrame, key: str, label: str) -> None:
     ):
         with column:
             st.caption(caption)
-            st.dataframe(table, hide_index=True, use_container_width=True)
+            config = {"Cover": st.column_config.ImageColumn("Cover", width="small")}
+            if value == "Minutes":
+                config["Minutes"] = st.column_config.NumberColumn("Minutes", format="%.1f")
+            st.dataframe(
+                table,
+                hide_index=True,
+                use_container_width=True,
+                column_config=config,
+            )
             st.altair_chart(bar_chart(table, key, value), use_container_width=True)
 
 
@@ -123,6 +157,7 @@ else:
 start_iso = start.strftime(ISO_UTC) if start else None
 
 df = load_streams(db_path, start_iso)
+media = load_artwork(db_path)
 if df.empty:
     st.info(
         "No streams found. Run `python setup_auth.py`, then `python poll_recent.py` "
@@ -164,13 +199,31 @@ st.caption(
     "imported history stores the actual time listened."
 )
 
+recent_covers: list = []
+seen_albums: set[str] = set()
+for _, row in frame.iterrows():
+    album = row["album_name"]
+    if not isinstance(album, str) or album in seen_albums:
+        continue
+    url = media.get(("album", album))
+    if url:
+        seen_albums.add(album)
+        recent_covers.append((row["track_name"], url))
+    if len(recent_covers) == 6:
+        break
+if recent_covers:
+    st.caption("Recent covers")
+    cover_columns = st.columns(len(recent_covers))
+    for column, (title, url) in zip(cover_columns, recent_covers):
+        column.image(url, width=110, caption=title)
+
 tabs = st.tabs(["Tracks", "Artists", "Albums", "Activity clock", "Recent streams", "Data info"])
 with tabs[0]:
-    show_rankings(frame, "track_name", "tracks")
+    show_rankings(frame, "track_name", "tracks", media)
 with tabs[1]:
-    show_rankings(frame, "artist_name", "artists")
+    show_rankings(frame, "artist_name", "artists", media)
 with tabs[2]:
-    show_rankings(frame, "album_name", "albums")
+    show_rankings(frame, "album_name", "albums", media)
 
 with tabs[3]:
     st.subheader("Listening activity")
@@ -229,8 +282,15 @@ with tabs[4]:
     recent = frame.sort_values("played_dt", ascending=False).head(recent_rows).copy()
     recent["Played at"] = recent["local_dt"].dt.strftime("%Y-%m-%d %H:%M")
     recent["Minutes"] = recent["_minutes"].round(2)
+    recent["Cover"] = recent["album_name"].map(
+        lambda album: media.get(("album", album)) if isinstance(album, str) else None
+    )
+    recent["Artist photo"] = recent["artist_name"].map(
+        lambda artist: media.get(("artist", artist)) if isinstance(artist, str) else None
+    )
     view = recent[
-        ["Played at", "track_name", "artist_name", "album_name", "Minutes", "source"]
+        ["Cover", "Artist photo", "Played at", "track_name", "artist_name",
+         "album_name", "Minutes", "source"]
     ].rename(
         columns={
             "track_name": "Track",
@@ -239,10 +299,19 @@ with tabs[4]:
             "source": "Source",
         }
     )
-    st.dataframe(view, hide_index=True, use_container_width=True)
+    st.dataframe(
+        view,
+        hide_index=True,
+        use_container_width=True,
+        column_config={
+            "Cover": st.column_config.ImageColumn("Cover", width="small"),
+            "Artist photo": st.column_config.ImageColumn("Artist", width="small"),
+            "Minutes": st.column_config.NumberColumn("Minutes", format="%.2f"),
+        },
+    )
     st.download_button(
         "Download visible rows as CSV",
-        data=view.to_csv(index=False).encode("utf-8"),
+        data=view.drop(columns=["Cover", "Artist photo"]).to_csv(index=False).encode("utf-8"),
         file_name="spotify_streams.csv",
         mime="text/csv",
     )

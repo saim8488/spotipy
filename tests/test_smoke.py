@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,8 +14,8 @@ import import_extended_history as importer
 import poll_recent
 import setup_auth
 from spotify_history.config import ConfigError
-from spotify_history.db import connect, insert_streams, make_stream
-from spotify_history.utils import normalize_utc_timestamp
+from spotify_history.db import connect, insert_streams, load_media, make_stream, upsert_media
+from spotify_history.utils import artwork_from_track, normalize_utc_timestamp
 
 
 class TimestampTests(unittest.TestCase):
@@ -127,6 +128,44 @@ class ImporterTests(unittest.TestCase):
         self.assertTrue(any(row[1].startswith("spotify:unknown:") for row in rows))
 
 
+class MediaTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "media.db"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_upsert_and_load(self) -> None:
+        rows = [
+            ("album", "Album A", "https://img/album.jpg"),
+            ("artist", "Artist A", "https://img/artist.jpg"),
+        ]
+        self.assertEqual(upsert_media(rows, db_path=self.db), 2)
+        self.assertEqual(upsert_media(rows, db_path=self.db), 2)  # replace, still 2 writes
+        self.assertEqual(
+            load_media(self.db),
+            {
+                ("album", "Album A"): "https://img/album.jpg",
+                ("artist", "Artist A"): "https://img/artist.jpg",
+            },
+        )
+
+    def test_extract_artwork_from_track(self) -> None:
+        rows = artwork_from_track(
+            {
+                "name": "Song",
+                "album": {"name": "Album", "images": [{"url": "https://img/cover.jpg"}]},
+                "artists": [
+                    {"name": "Artist", "images": [{"url": "https://img/face.jpg"}]}
+                ],
+            }
+        )
+        self.assertIn(("track", "Song", "https://img/cover.jpg"), rows)
+        self.assertIn(("album", "Album", "https://img/cover.jpg"), rows)
+        self.assertIn(("artist", "Artist", "https://img/face.jpg"), rows)
+
+
 class SetupAuthTests(unittest.TestCase):
     def test_cli_flags_populate_env(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -146,9 +185,14 @@ class SetupAuthTests(unittest.TestCase):
     def test_missing_flags_give_config_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env_file = Path(tmp) / ".env"
-            with patch.object(setup_auth, "ENV_PATH", env_file), patch.object(
-                setup_auth, "ask", side_effect=ConfigError("missing")
-            ):
+            empty_env = {
+                "SPOTIPY_CLIENT_ID": "",
+                "SPOTIPY_CLIENT_SECRET": "",
+                "SPOTIPY_REDIRECT_URI": "",
+            }
+            with patch.dict(os.environ, empty_env), patch.object(
+                setup_auth, "ENV_PATH", env_file
+            ), patch.object(setup_auth, "ask", side_effect=ConfigError("missing")):
                 with self.assertRaises(ConfigError):
                     setup_auth.ensure_env(argparse.Namespace())
 
