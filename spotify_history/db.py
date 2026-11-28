@@ -74,8 +74,12 @@ def connect(db_path: Path | str = DB_PATH, *, readonly: bool = False) -> sqlite3
 
 def init_db(db_path: Path | str = DB_PATH) -> None:
     """Create the schema if it does not exist yet."""
-    with connect(db_path) as conn:
+    conn = connect(db_path)
+    try:
         conn.executescript(SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def make_stream(
@@ -121,10 +125,14 @@ def insert_streams(
 
     init_db(db_path)
     sql = UPSERT_PREFER_EXTENDED_SQL if prefer_extended else INSERT_SQL
-    with connect(db_path) as conn:
+    conn = connect(db_path)
+    try:
         before = conn.total_changes
         conn.executemany(sql, valid)
+        conn.commit()
         return conn.total_changes - before
+    finally:
+        conn.close()
 
 
 def count_streams(db_path: Path | str = DB_PATH) -> int:
@@ -136,5 +144,7 @@ def count_streams(db_path: Path | str = DB_PATH) -> int:
         conn = connect(path, readonly=True)
     except sqlite3.OperationalError:
         return 0
-    with conn:
+    try:
         return int(conn.execute("SELECT COUNT(*) FROM streams").fetchone()[0])
+    finally:
+        conn.close()

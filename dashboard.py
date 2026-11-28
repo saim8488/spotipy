@@ -43,8 +43,10 @@ def load_streams(db_path: str, start_iso: str | None) -> pd.DataFrame:
         conn = connect(path, readonly=True)
     except sqlite3.OperationalError:
         return pd.DataFrame()
-    with conn:
+    try:
         return pd.read_sql_query(query, conn, params=params)
+    finally:
+        conn.close()
 
 
 def ranked(frame: pd.DataFrame, key: str, mode: str) -> pd.DataFrame:
