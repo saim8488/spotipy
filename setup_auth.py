@@ -17,6 +17,7 @@ from spotify_history.config import (
     DEFAULT_REDIRECT_URI,
     ENV_PATH,
     ConfigError,
+    configure_console,
     load_env,
 )
 from spotify_history.spotify_api import api_call, build_oauth, cache_path
@@ -131,6 +132,7 @@ def ensure_env(args: argparse.Namespace) -> dict[str, str]:
 
 
 def main() -> int:
+    configure_console()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-id", help="Spotify app Client ID")
     parser.add_argument("--client-secret", help="Spotify app Client secret")

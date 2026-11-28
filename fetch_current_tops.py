@@ -15,7 +15,7 @@ from typing import Any
 
 import pandas as pd
 
-from spotify_history.config import TOPS_DIR
+from spotify_history.config import TOPS_DIR, configure_console
 from spotify_history.db import upsert_media
 from spotify_history.spotify_api import api_call, get_client
 from spotify_history.utils import (
@@ -77,6 +77,7 @@ def show(title: str, items: list[dict[str, Any]]) -> None:
 
 
 def main() -> int:
+    configure_console()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=20, help="items per list (max 50)")
     parser.add_argument("--terms", nargs="*", choices=TERMS, default=list(TERMS))

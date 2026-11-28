@@ -23,6 +23,19 @@ class ConfigError(RuntimeError):
     """Raised when credentials or a cached token are missing/invalid."""
 
 
+def configure_console() -> None:
+    """Use UTF-8 on Windows consoles so track/artist names never break printing."""
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def load_env() -> None:
     """Load the project .env without overriding values already in the environment."""
     load_dotenv(ENV_PATH, override=False)
