@@ -3,8 +3,9 @@
 Usage:
     python import_extended_history.py data
 
-Finds Streaming_History_Audio*.json files, converts timestamps to ISO-8601 UTC,
-and inserts rows with INSERT OR IGNORE so API/extended-history overlap is safe.
+Finds Streaming_History_Audio*.json (extended) and StreamingHistory*.json
+(basic, roughly the last year) files, converts timestamps to ISO-8601 UTC, and
+inserts rows with INSERT OR IGNORE so API/export overlap is safe.
 """
 
 from __future__ import annotations
@@ -31,12 +32,15 @@ NEEDED_COLUMNS = (TS_COL, URI_COL, NAME_COL, ARTIST_COL, ALBUM_COL, MS_COL)
 
 
 def find_files(folder: Path, *, recursive: bool = True) -> list[Path]:
-    """Locate Spotify history files, tolerating filename case variations."""
+    """Locate extended and basic Spotify history exports (case-insensitive)."""
     iterator = folder.rglob("*.json") if recursive else folder.glob("*.json")
     return sorted(
         path
         for path in iterator
-        if "streaming_history_audio" in path.name.lower()
+        if (
+            "streaming_history_audio" in path.name.lower()
+            or path.name.lower().startswith("streaminghistory")
+        )
     )
 
 
@@ -55,6 +59,20 @@ def parse_file(
     if isinstance(payload, dict):
         payload = payload.get("streams", [])
     frame = pd.DataFrame(payload)
+
+    # Spotify's basic export uses endTime/trackName/artistName/msPlayed and has
+    # no track URI; synthesize one so those plays still deduplicate cleanly.
+    if TS_COL not in frame.columns and "endTime" in frame.columns:
+        frame = frame.rename(
+            columns={
+                "endTime": TS_COL,
+                "artistName": ARTIST_COL,
+                "trackName": NAME_COL,
+                "msPlayed": MS_COL,
+            }
+        )
+        keep_missing_uri = True
+
     stats["read"] = len(frame)
     for column in NEEDED_COLUMNS:
         if column not in frame.columns:
@@ -64,8 +82,8 @@ def parse_file(
     missing_uri = frame[URI_COL].isna() | (
         frame[URI_COL].astype(str).str.strip().isin({"", "None", "nan"})
     )
+    stats["no_uri"] = int(missing_uri.sum())
     if not keep_missing_uri:
-        stats["no_uri"] = int(missing_uri.sum())
         frame = frame[~missing_uri]
 
     duration = pd.to_numeric(frame[MS_COL], errors="coerce").fillna(0)
@@ -137,8 +155,9 @@ def main() -> int:
     files = find_files(folder, recursive=not args.no_recursive)
     if not files:
         print(
-            f"No Streaming_History_Audio*.json files found in {folder}. "
-            "Unzip Spotify's export into that folder and try again.",
+            f"No StreamingHistory*.json or Streaming_History_Audio*.json files "
+            f"found in {folder}. Unzip Spotify's data export into that folder "
+            "and try again.",
             file=sys.stderr,
         )
         return 1

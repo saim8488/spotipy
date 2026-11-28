@@ -144,6 +144,32 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         self.assertTrue(any(row[1].startswith("spotify:unknown:") for row in rows))
 
+    def test_basic_export_format(self) -> None:
+        basic = Path(self.tmp.name) / "StreamingHistory0.json"
+        basic.write_text(
+            json.dumps(
+                [
+                    {
+                        "endTime": "2024-01-02 03:04",
+                        "artistName": "Artist",
+                        "trackName": "Song",
+                        "msPlayed": 200000,
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        self.assertIn(basic, importer.find_files(Path(self.tmp.name)))
+        rows, stats = importer.parse_file(
+            basic, exclude_skips=True, min_ms=30000, keep_missing_uri=False
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(stats, {"read": 1, "no_uri": 1, "short": 0, "bad_ts": 0})
+        self.assertTrue(rows[0][1].startswith("spotify:unknown:"))
+        self.assertEqual(rows[0][2], "Song")
+        self.assertEqual(rows[0][3], "Artist")
+        self.assertEqual(rows[0][5], 200000)
+
 
 class MediaTests(unittest.TestCase):
     def setUp(self) -> None:

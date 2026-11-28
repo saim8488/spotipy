@@ -38,11 +38,17 @@ No paid API plan, no cloud database, no hardcoded secrets.
 4. **Choose a scheduler** so the 50-song API window never drops plays:
    - Recommended: **local** Task Scheduler / launchd / cron (see below), or
    - Free **GitHub Actions** cron (see below; keep the repo private if you care about privacy).
-5. **Request your Extended Streaming History** from Spotify (Account → Privacy settings),
-   wait for the email, unzip the `Streaming_History_Audio_*.json` files into `data/`, then run:
+5. **Get your past history from Spotify** (Account → Privacy settings → Download your data):
+   - For roughly **the last year**, request the basic data download and unzip the
+     `StreamingHistory*.json` files into `data/`.
+   - For **all time**, request **Extended streaming history** and unzip the
+     `Streaming_History_Audio_*.json` files into `data/` (this can take days).
+   Then run:
    ```bash
+   python import_extended_history.py data --dry-run
    python import_extended_history.py data
    ```
+   Both JSON formats are supported; overlaps with the poller are deduplicated.
    Optionally backfill covers/photos for older rows with `python fetch_artwork.py`.
 6. **View the dashboard**:
    ```bash
@@ -288,7 +294,7 @@ Image URLs are kept in a separate `media(kind, entity_key, image_url, updated_at
 | `setup_auth.py` | Create `.env`, authorize once, cache refresh token |
 | `poll_recent.py` | Fetch last 50 plays → `streams` (schedule every 30 min) |
 | `fetch_current_tops.py` | Save ranked top track/artist snapshots to `data/tops/` |
-| `import_extended_history.py` | Bulk-import GDPR JSON exports |
+| `import_extended_history.py` | Bulk-import GDPR JSON exports (basic last-year or extended all-time) |
 | `fetch_artwork.py` | Backfill cached covers/photos for older rows |
 | `dashboard.py` | Local Streamlit stats app |
 | `workflow.template.yml` | Copy to `.github/workflows/poll_recent.yml` to enable free cron |
