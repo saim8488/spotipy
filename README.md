@@ -259,7 +259,9 @@ Spotify OAuth redirect requires `127.0.0.1`).
 The dashboard provides:
 
 - Total streams, total hours, total minutes, unique tracks
-- Top **100 tracks**, **artists**, and **albums** by both play count and total minutes played
+- Top **100 tracks** and **artists** by play count and total minutes; top **100 albums** by
+  different tracks heard (≥30 s, grouped by artist + album) and by total minutes, with a
+  "Top song %" column so single-song repetition is visible
 - Date range selector **on the page**: Last 7 days, Last 30 days, Year-to-date, All time
   (changes apply instantly; data also refreshes automatically every minute)
 - Source filter (`api` / `extended_history`), timezone, DB path, and log size in a compact

@@ -29,6 +29,7 @@ DAY_ORDER = [
 ]
 RANGES = ("Last 7 days", "Last 30 days", "Year-to-date", "All time")
 TOP_N = 100
+MIN_HEARD_MS = 30_000
 
 st.set_page_config(page_title="Spotify Listening History", page_icon="🎧", layout="wide")
 
@@ -107,8 +108,96 @@ def ranked(
     return table
 
 
+def album_table(
+    frame: pd.DataFrame,
+    media: dict[tuple[str, str], str],
+    mode: str,
+    limit: int = TOP_N,
+) -> pd.DataFrame:
+    """Album leaderboard grouped by artist + album, with single-song spam visible."""
+    columns = ["Cover", "Album", "Tracks heard", "Minutes", "Streams", "Top song %"]
+    work = frame.dropna(subset=["album_name"]).copy()
+    if work.empty:
+        return pd.DataFrame(columns=columns)
+
+    work["Album"] = work["artist_name"].fillna("Unknown artist") + " — " + work["album_name"]
+    work["_minutes"] = pd.to_numeric(work["_minutes"], errors="coerce").fillna(0)
+    work["_heard"] = pd.to_numeric(work["ms_played"], errors="coerce").fillna(0) >= MIN_HEARD_MS
+
+    grouped = work.groupby("Album", dropna=False)
+    table = pd.DataFrame(
+        {
+            "Tracks heard": grouped.apply(
+                lambda g: g.loc[g["_heard"], "track_name"].nunique(), include_groups=False
+            ),
+            "Minutes": grouped["_minutes"].sum(),
+            "Streams": grouped.size(),
+        }
+    ).reset_index()
+
+    top_share = grouped.apply(
+        lambda g: (
+            g.groupby("track_name")["_minutes"].sum().max() / g["_minutes"].sum()
+            if g["_minutes"].sum() > 0
+            else 0.0
+        ),
+        include_groups=False,
+    )
+    table["Top song %"] = table["Album"].map(top_share).fillna(0) * 100
+    album_names = work.drop_duplicates("Album").set_index("Album")["album_name"]
+    table["Cover"] = table["Album"].map(
+        lambda label: media.get(("album", album_names.get(label)))
+    )
+
+    primary = "Tracks heard" if mode == "breadth" else "Minutes"
+    secondary = "Minutes" if mode == "breadth" else "Tracks heard"
+    table = table.sort_values([primary, secondary], ascending=False).head(limit)
+    return table[columns].reset_index(drop=True)
+
+
+def show_albums(
+    frame: pd.DataFrame,
+    media: dict[tuple[str, str], str],
+    limit: int = TOP_N,
+) -> None:
+    """Show album breadth and total-time leaderboards side by side."""
+    st.subheader(f"Top {limit} albums")
+    breadth = album_table(frame, media, "breadth", limit)
+    minutes = album_table(frame, media, "minutes", limit)
+    if breadth.empty:
+        st.caption("No data in this date range.")
+        return
+
+    st.caption(
+        "Albums are grouped by artist and album. 'Tracks heard' counts different songs played "
+        f"for at least {MIN_HEARD_MS // 1000} seconds, so replaying one song cannot inflate it. "
+        "'Top song %' shows how much one song drives the minutes figure."
+    )
+
+    left, right = st.columns(2)
+    for column, table, value, caption in (
+        (left, breadth, "Tracks heard", "By different tracks heard"),
+        (right, minutes, "Minutes", "By total minutes played"),
+    ):
+        with column:
+            st.caption(caption)
+            config = {
+                "Cover": st.column_config.ImageColumn("Cover", width="small"),
+                "Minutes": st.column_config.NumberColumn("Minutes", format="%.0f"),
+                "Top song %": st.column_config.NumberColumn("Top song %", format="%.0f%%"),
+            }
+            st.dataframe(
+                table,
+                hide_index=True,
+                width="stretch",
+                column_config=config,
+            )
+            st.altair_chart(bar_chart(table, "Album", value), width="stretch")
+
+
 def bar_chart(table: pd.DataFrame, key: str, value: str) -> alt.Chart:
     """Horizontal bar chart for a ranked table."""
+    tip_format = ",.0f" if value in {"Streams", "Tracks heard"} else ",.1f"
     return (
         alt.Chart(table)
         .mark_bar(color="#1DB954")
@@ -117,7 +206,7 @@ def bar_chart(table: pd.DataFrame, key: str, value: str) -> alt.Chart:
             y=alt.Y(f"{key}:N", sort="-x", title=None),
             tooltip=[
                 alt.Tooltip(f"{key}:N"),
-                alt.Tooltip(f"{value}:Q", format=",.1f"),
+                alt.Tooltip(f"{value}:Q", format=tip_format),
             ],
         )
         .properties(height=max(320, min(1200, len(table) * 24)))
@@ -250,7 +339,7 @@ def render_stats() -> None:
     with tabs[1]:
         show_rankings(frame, "artist_name", "artists", media)
     with tabs[2]:
-        show_rankings(frame, "album_name", "albums", media)
+        show_albums(frame, media)
 
     with tabs[3]:
         st.subheader("Listening activity")
