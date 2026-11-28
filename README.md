@@ -176,10 +176,17 @@ On macOS, grant cron/Terminal *Full Disk Access* in System Settings if it cannot
 
 ### GitHub Actions (free cron, no machine required)
 
-The workflow is already included at `.github/workflows/poll_recent.yml` and runs
+The workflow content is provided as `workflow.template.yml` in this repo and runs
 `*/30 * * * *`. It caches **both** `spotify_history.db` and the refreshed `.cache` between runs,
 so tokens keep rotating and the history keeps accumulating.
 
+0. **Install the workflow file.** GitHub blocks command-line pushes of files under
+   `.github/workflows/` unless the CLI token has the strict `workflow` scope, so the file is
+   shipped as a template instead. In GitHub's web UI: **Add file → Create new file**, name it
+   `.github/workflows/poll_recent.yml`, paste the entire contents of `workflow.template.yml`,
+   and commit. (Alternatively, grant the scope with
+   `gh auth refresh -h github.com -s workflow`, then
+   `git mv workflow.template.yml .github/workflows/poll_recent.yml && git commit && git push`.)
 1. In your repo: **Settings → Secrets and variables → Actions → New repository secret**:
    - `SPOTIPY_CLIENT_ID` — from the Spotify dashboard
    - `SPOTIPY_CLIENT_SECRET` — from the Spotify dashboard
@@ -276,6 +283,7 @@ later found in the GDPR export collapses into one row via `INSERT OR IGNORE`.
 | `fetch_current_tops.py` | Save ranked top track/artist snapshots to `data/tops/` |
 | `import_extended_history.py` | Bulk-import GDPR JSON exports |
 | `dashboard.py` | Local Streamlit stats app |
+| `workflow.template.yml` | Copy to `.github/workflows/poll_recent.yml` to enable free cron |
 | `spotify_history/` | Shared config, DB layer, retry/time helpers |
 
 ```bash
