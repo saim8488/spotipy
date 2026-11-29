@@ -30,6 +30,8 @@ from spotify_history.analytics import (
     genre_rows,
     genre_share_table,
     genre_summary,
+    library_search_mask,
+    library_suggestions,
     listening_dna,
     listening_sessions,
     month_fingerprint,
@@ -893,15 +895,25 @@ def render_library(
         key=f"library_min_plays_{kind}",
     )
     view = table[table["Plays"] >= int(min_plays)].copy()
-    term = search.strip().casefold()
+    term = search.strip()
     if term:
-        mask = (
-            view[search_columns]
-            .astype(str)
-            .apply(lambda column: column.str.contains(term, regex=False))
-            .any(axis=1)
-        )
-        view = view[mask]
+        view = view[library_search_mask(view, search_columns, term)].copy()
+        suggestions = library_suggestions(view, search_columns, term)
+        if suggestions:
+            picked = st.selectbox(
+                "Suggestions",
+                ["Show all matches", *suggestions],
+                key=f"library_suggestion_{kind}_{term}",
+                help="Pick a suggested name to narrow the table to that exact name.",
+            )
+            if picked != "Show all matches":
+                exact = (
+                    view[search_columns]
+                    .astype(str)
+                    .apply(lambda column: column.eq(picked))
+                    .any(axis=1)
+                )
+                view = view[exact].copy()
 
     if view.empty:
         st.info("No rows match those filters.")
