@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Iterator, TypeVar
 
@@ -19,6 +19,44 @@ T = TypeVar("T")
 
 class SpotifyRateLimit(Exception):
     """Spotify asked for a wait too long to continue a batch job."""
+
+
+def date_range_bounds(
+    selection: str,
+    now: datetime,
+    *,
+    year: int | None = None,
+    custom_start: date | None = None,
+    custom_end: date | None = None,
+) -> tuple[str | None, str | None]:
+    """Return inclusive UTC start and exclusive UTC end ISO strings for a range."""
+    if selection == "Last 7 days":
+        return (now - timedelta(days=7)).strftime(ISO_UTC), None
+    if selection == "Last 30 days":
+        return (now - timedelta(days=30)).strftime(ISO_UTC), None
+    if selection == "Year-to-date":
+        start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+        return start.strftime(ISO_UTC), None
+    if selection == "Specific year":
+        if year is None:
+            return None, None
+        return (
+            datetime(year, 1, 1, tzinfo=timezone.utc).strftime(ISO_UTC),
+            datetime(year + 1, 1, 1, tzinfo=timezone.utc).strftime(ISO_UTC),
+        )
+    if selection == "Custom range":
+        if custom_start is None or custom_end is None:
+            return None, None
+        if custom_start > custom_end:
+            raise ValueError("Start date must be on or before end date.")
+        start = datetime(
+            custom_start.year, custom_start.month, custom_start.day, tzinfo=timezone.utc
+        )
+        exclusive_end = datetime(
+            custom_end.year, custom_end.month, custom_end.day, tzinfo=timezone.utc
+        ) + timedelta(days=1)
+        return start.strftime(ISO_UTC), exclusive_end.strftime(ISO_UTC)
+    return None, None
 
 
 def normalize_utc_timestamp(value: Any) -> str | None:

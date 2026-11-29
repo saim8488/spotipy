@@ -7,7 +7,7 @@ Everything is computed locally from spotify_history.db; nothing is uploaded.
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import altair as alt
@@ -23,12 +23,20 @@ from spotify_history.db import (
     db_fingerprint,
     load_media as db_load_media,
 )
+from spotify_history.utils import date_range_bounds
 
 ISO_UTC = "%Y-%m-%dT%H:%M:%SZ"
 DAY_ORDER = [
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
 ]
-RANGES = ("Last 7 days", "Last 30 days", "Year-to-date", "All time")
+RANGES = (
+    "Last 7 days",
+    "Last 30 days",
+    "Year-to-date",
+    "Specific year",
+    "Custom range",
+    "All time",
+)
 TOP_N = 100
 MIN_HEARD_MS = 30_000
 SCORE_TRACK_CAP = 15
@@ -39,17 +47,26 @@ st.set_page_config(page_title="Spotify Listening History", page_icon="🎧", lay
 
 @st.cache_data(ttl=120, show_spinner="Reading SQLite database…")
 def load_streams(
-    db_path: str, start_iso: str | None, fingerprint: tuple[tuple[int, int], ...]
+    db_path: str,
+    start_iso: str | None,
+    end_iso: str | None,
+    fingerprint: tuple[tuple[int, int], ...],
 ) -> pd.DataFrame:
     """Read streams from SQLite; a missing database yields an empty frame."""
     path = Path(db_path).expanduser()
     if not path.exists():
         return pd.DataFrame()
     query = "SELECT * FROM streams"
-    params: tuple[str, ...] = ()
+    params: list[str] = []
+    clauses: list[str] = []
     if start_iso:
-        query += " WHERE played_at >= ?"
-        params = (start_iso,)
+        clauses.append("played_at >= ?")
+        params.append(start_iso)
+    if end_iso:
+        clauses.append("played_at < ?")
+        params.append(end_iso)
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
     query += " ORDER BY played_at DESC"
     try:
         conn = connect(path, readonly=True)
@@ -412,7 +429,29 @@ st.title("🎧 Spotify listening history")
 st.caption("Local stats from your SQLite database — no account, no upload, no subscription.")
 
 date_range = st.segmented_control("Date range", RANGES, default="All time")
-st.caption("Changes apply instantly; data refreshes automatically every minute.")
+
+selected_year: int | None = None
+custom_start: date | None = None
+custom_end: date | None = None
+if date_range == "Specific year":
+    this_year = datetime.now(timezone.utc).year
+    years = list(range(this_year + 1, 1999, -1))  # includes next year, e.g. 2027
+    selected_year = st.selectbox(
+        "Year",
+        options=years,
+        index=years.index(this_year),
+        key="analytics_year",
+    )
+elif date_range == "Custom range":
+    c1, c2 = st.columns(2)
+    with c1:
+        custom_start = st.date_input("Start date", value=date.today(), key="custom_start")
+    with c2:
+        custom_end = st.date_input("End date", value=date.today(), key="custom_end")
+
+st.caption(
+    "Ranges use UTC dates and apply to every analytic; data refreshes automatically every minute."
+)
 
 with st.expander("More filters", expanded=False):
     f1, f2, f3, f4 = st.columns(4)
@@ -434,19 +473,23 @@ with st.expander("More filters", expanded=False):
 @st.fragment(run_every="1m")
 def render_stats() -> None:
     now = datetime.now(timezone.utc)
-    if date_range == "Last 7 days":
-        start = now - timedelta(days=7)
-    elif date_range == "Last 30 days":
-        start = now - timedelta(days=30)
-    elif date_range == "Year-to-date":
-        start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-    else:
-        start = None
-    start_iso = start.strftime(ISO_UTC) if start else None
+    try:
+        start_iso, end_iso = date_range_bounds(
+            date_range,
+            now,
+            year=int(selected_year) if selected_year is not None else None,
+            custom_start=custom_start,
+            custom_end=custom_end,
+        )
+    except ValueError as exc:
+        st.warning(str(exc))
+        st.stop()
 
     fingerprint = db_fingerprint(db_path)
-    df = load_streams(db_path, start_iso, fingerprint)
+    df = load_streams(db_path, start_iso, end_iso, fingerprint)
     media = load_artwork(db_path, fingerprint)
+    if start_iso or end_iso:
+        st.caption(f"UTC bounds: {start_iso or 'beginning'} → {end_iso or 'now'}")
     if df.empty:
         st.info(
             "No streams found. Run `python setup_auth.py`, then `python poll_recent.py` "

@@ -247,6 +247,20 @@ python import_extended_history.py data --dry-run              # parse only, no w
   **real** `ms_played`. This flag replaces those API durations without creating duplicates.
 - Re-running the importer is always safe thanks to `INSERT OR IGNORE`.
 
+### Remove unauthorised 2024-11-07/08 plays
+
+The extended export contained a two-day block of pop/reggaeton/hip-hop/R&B/EDM plays from an
+unauthorised login on 2024-11-07/08 UTC. Those artists never appear anywhere else in the history.
+Remove them from the local database with:
+
+```bash
+python remove_hacked_history.py            # dry run: shows artists, rows, and minutes
+python remove_hacked_history.py --apply    # consistent SQLite backup, then delete
+```
+
+Genuine metal plays from those two days (Death, Dawn, Dissection, Immortal, Opeth, Silent Planet)
+are kept. The raw GDPR files in `data/` are never modified; only `spotify_history.db` is cleaned.
+
 ## 5. Dashboard
 
 ```bash
@@ -264,8 +278,9 @@ The dashboard provides:
   at 15, reduced by single-song dominance and skimmed tracks), **different tracks heard**
   (≥30 s), and total minutes. Albums are grouped by artist + album, and a **Top song %**
   column exposes single-song repetition.
-- Date range selector **on the page**: Last 7 days, Last 30 days, Year-to-date, All time
-  (changes apply instantly; data also refreshes automatically every minute)
+- Date range selector **on the page**: Last 7 days, Last 30 days, Year-to-date,
+  **Specific year** (dropdown, including next year), **Custom range** (two date pickers), and
+  All time. Every range applies to all analytics; data also refreshes automatically every minute.
 - Source filter (`api` / `extended_history`), timezone, DB path, and log size in a compact
   **More filters** expander below the date range
 - Listening clock: streams by hour, by weekday, and a day × hour heatmap; minutes per day
@@ -307,6 +322,7 @@ Image URLs are kept in a separate `media(kind, entity_key, image_url, updated_at
 | `fetch_current_tops.py` | Save ranked top track/artist snapshots to `data/tops/` |
 | `import_extended_history.py` | Bulk-import GDPR JSON exports (basic last-year or extended all-time) |
 | `fetch_artwork.py` | Backfill cached covers/photos for older rows |
+| `remove_hacked_history.py` | One-off cleanup for the unauthorised 2024-11-07/08 plays (dry-run by default; backs up before deleting) |
 | `dashboard.py` | Local Streamlit stats app |
 | `workflow.template.yml` | Copy to `.github/workflows/poll_recent.yml` to enable free cron |
 | `spotify_history/` | Shared config, DB layer, retry/time helpers |

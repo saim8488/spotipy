@@ -7,11 +7,13 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import import_extended_history as importer
 import poll_recent
+import remove_hacked_history as cleanup
 import setup_auth
 from spotify_history.config import ConfigError
 from spotify_history.db import (
@@ -22,13 +24,14 @@ from spotify_history.db import (
     make_stream,
     upsert_media,
 )
-from spotipy.exceptions import SpotifyException
 from spotify_history.utils import (
     SpotifyRateLimit,
     artwork_from_track,
+    date_range_bounds,
     normalize_utc_timestamp,
     retry_call,
 )
+from spotipy.exceptions import SpotifyException
 
 
 class TimestampTests(unittest.TestCase):
@@ -293,6 +296,67 @@ class PollExtractionTests(unittest.TestCase):
         self.assertEqual(row[3], "Artist")
         self.assertEqual(row[5], 200000)
         self.assertEqual(row[6], "api")
+
+
+class DateRangeTests(unittest.TestCase):
+    def test_specific_year_bounds(self) -> None:
+        now = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+        self.assertEqual(
+            date_range_bounds("Specific year", now, year=2024),
+            ("2024-01-01T00:00:00Z", "2025-01-01T00:00:00Z"),
+        )
+
+    def test_custom_range_end_is_exclusive(self) -> None:
+        now = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+        self.assertEqual(
+            date_range_bounds(
+                "Custom range",
+                now,
+                custom_start=date(2024, 11, 7),
+                custom_end=date(2024, 11, 8),
+            ),
+            ("2024-11-07T00:00:00Z", "2024-11-09T00:00:00Z"),
+        )
+
+    def test_reversed_custom_range(self) -> None:
+        with self.assertRaises(ValueError):
+            date_range_bounds(
+                "Custom range",
+                datetime.now(timezone.utc),
+                custom_start=date(2024, 11, 9),
+                custom_end=date(2024, 11, 7),
+            )
+
+
+class HackCleanupTests(unittest.TestCase):
+    def test_keeps_metal_but_marks_out_of_profile_artists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "history.db"
+            rows = [
+                make_stream(
+                    "2024-11-07T15:00:00Z", "spotify:track:1", "Pop", "Pop Star",
+                    "Album", 180_000, "extended_history",
+                ),
+                make_stream(
+                    "2024-11-07T16:00:00Z", "spotify:track:2", "Metal", "Death",
+                    "Album", 300_000, "extended_history",
+                ),
+                make_stream(
+                    "2024-11-10T16:00:00Z", "spotify:track:3", "Pop", "Pop Star",
+                    "Album", 180_000, "extended_history",
+                ),
+            ]
+            insert_streams(rows, db_path=db_path)
+            self.assertEqual(cleanup.suspect_artists(db_path), ["Pop Star"])
+            self.assertEqual(cleanup.affected_rows(db_path, ["Pop Star"]), (2, 6.0))
+            self.assertEqual(cleanup.delete_rows(db_path, ["Pop Star"]), 2)
+
+            conn = connect(db_path, readonly=True)
+            try:
+                remaining = [row[0] for row in conn.execute("SELECT artist_name FROM streams")]
+            finally:
+                conn.close()
+            self.assertEqual(remaining, ["Death"])
 
 
 class RetryTests(unittest.TestCase):
