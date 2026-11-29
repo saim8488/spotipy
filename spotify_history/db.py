@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,6 +40,12 @@ CREATE TABLE IF NOT EXISTS media (
     image_url  TEXT,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (kind, entity_key)
+);
+CREATE TABLE IF NOT EXISTS artist_genres (
+    artist_name TEXT PRIMARY KEY,
+    genres      TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
 );
 """
 
@@ -201,6 +208,66 @@ def load_media(db_path: Path | str = DB_PATH) -> dict[tuple[str, str], str]:
         return {(row["kind"], row["entity_key"]): row["image_url"] for row in rows}
     finally:
         conn.close()
+
+
+GENRES_SQL = (
+    "INSERT OR REPLACE INTO artist_genres "
+    "(artist_name, genres, source, updated_at) VALUES (?, ?, ?, ?)"
+)
+
+
+def upsert_artist_genres(
+    rows: Iterable[tuple[str, Iterable[str]]],
+    *,
+    db_path: Path | str = DB_PATH,
+    source: str = "spotify",
+) -> int:
+    """Cache one genre list per artist; returns rows written."""
+    now = datetime.now(timezone.utc).strftime(ISO_UTC)
+    valid: list[tuple[str, str, str, str]] = []
+    for artist, genres in rows:
+        name = clean_text(artist)
+        if not name:
+            continue
+        cleaned = sorted({clean_text(genre) for genre in genres if clean_text(genre)})
+        valid.append((name, json.dumps(cleaned), source, now))
+    if not valid:
+        return 0
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        before = conn.total_changes
+        conn.executemany(GENRES_SQL, valid)
+        conn.commit()
+        return conn.total_changes - before
+    finally:
+        conn.close()
+
+
+def load_artist_genres(db_path: Path | str = DB_PATH) -> dict[str, list[str]]:
+    """Return cached Spotify genres by exact artist name."""
+    path = Path(db_path).expanduser()
+    if not path.exists():
+        return {}
+    try:
+        conn = connect(path, readonly=True)
+    except sqlite3.OperationalError:
+        return {}
+    try:
+        rows = conn.execute("SELECT artist_name, genres FROM artist_genres").fetchall()
+    except sqlite3.OperationalError:  # older DBs without the genres table
+        return {}
+    finally:
+        conn.close()
+    result: dict[str, list[str]] = {}
+    for row in rows:
+        try:
+            genres = json.loads(row["genres"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(genres, list):
+            result[row["artist_name"]] = [str(genre) for genre in genres]
+    return result
 
 
 def count_streams(db_path: Path | str = DB_PATH) -> int:

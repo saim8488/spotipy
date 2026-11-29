@@ -17,13 +17,25 @@ import streamlit as st
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from spotify_history.analytics import (
+    active_streaks,
+    artist_genre_heatmap,
+    artist_quadrants,
     calendar_heatmap,
+    discovery_curve,
     discovery_split,
+    genre_diversity,
+    genre_monthly,
+    genre_rows,
+    genre_share_table,
+    genre_summary,
+    listening_dna,
     listening_sessions,
+    month_fingerprint,
     monthly_summary,
     share_table,
     top_artist_months,
     top_song_each_month,
+    track_loyalty_bins,
 )
 from spotify_history.config import DB_PATH
 from spotify_history.db import (
@@ -32,6 +44,7 @@ from spotify_history.db import (
     db_fingerprint,
     load_media as db_load_media,
 )
+from spotify_history.genres import load_all_genres
 from spotify_history.utils import date_range_bounds
 
 ISO_UTC = "%Y-%m-%dT%H:%M:%SZ"
@@ -93,6 +106,14 @@ def load_artwork(
 ) -> dict[tuple[str, str], str]:
     """Cached album covers / artist photos from the media table."""
     return db_load_media(db_path)
+
+
+@st.cache_data(ttl=120, show_spinner="Loading genres…")
+def load_genres(
+    db_path: str, fingerprint: tuple[tuple[int, int], ...]
+) -> dict[str, list[str]]:
+    """Cached artist genres from Spotify plus local overrides."""
+    return load_all_genres(db_path)
 
 
 def cover_for(
@@ -311,8 +332,18 @@ def show_rankings(
             st.altair_chart(bar_chart(table, key, value), width="stretch")
 
 
-def donut_chart(table: pd.DataFrame, label: str) -> alt.Chart:
+def donut_chart(
+    table: pd.DataFrame, label: str, *, extra: tuple[str, ...] = ()
+) -> alt.Chart:
     """Donut chart for a share table with Minutes and Share % columns."""
+    tooltip = [
+        alt.Tooltip(f"{label}:N"),
+        alt.Tooltip("Minutes:Q", format=",.1f"),
+        alt.Tooltip("Share %:Q", format=",.1f"),
+    ]
+    for column in extra:
+        if column in table.columns:
+            tooltip.append(alt.Tooltip(f"{column}:Q", format=",.0f"))
     return (
         alt.Chart(table)
         .mark_arc(innerRadius=58, outerRadius=105)
@@ -323,11 +354,7 @@ def donut_chart(table: pd.DataFrame, label: str) -> alt.Chart:
                 scale=alt.Scale(scheme="tableau10"),
                 legend=alt.Legend(title=None),
             ),
-            tooltip=[
-                alt.Tooltip(f"{label}:N"),
-                alt.Tooltip("Minutes:Q", format=",.1f"),
-                alt.Tooltip("Share %:Q", format=",.1f"),
-            ],
+            tooltip=tooltip,
         )
         .properties(height=250)
     )
@@ -514,6 +541,268 @@ def render_wrapped(
             column_config={
                 "Cover": st.column_config.ImageColumn("Cover", width="small"),
                 "Minutes": st.column_config.NumberColumn("Minutes", format="%.0f"),
+            },
+        )
+
+
+def render_genres(frame: pd.DataFrame, genres: dict[str, list[str]]) -> None:
+    """Spotify-genre analytics, including shares, evolution, and artist mapping."""
+    st.subheader("Genre universe")
+    if not genres:
+        st.info(
+            "No genres cached yet. Run `python fetch_genres.py --max-artists 200` when Spotify's "
+            "API limit allows it, or add `data/artist_genres.json` with manual overrides. "
+            "The dashboard only reads the local cache.",
+            icon="ℹ️",
+        )
+        return
+
+    rows = genre_rows(frame, genres)
+    summary = genre_summary(rows)
+    if rows.empty or summary.empty:
+        st.info("No cached genres match the artists in this date range.")
+        return
+
+    known = summary[summary["Genre"] != "Unknown"] if "Unknown" in set(summary["Genre"]) else summary
+    total_minutes = float(frame["_minutes"].sum())
+    unknown_minutes = float(
+        summary.loc[summary["Genre"] == "Unknown", "Minutes"].sum()
+        if "Unknown" in set(summary["Genre"]) else 0
+    )
+    coverage = 100 * (1 - unknown_minutes / total_minutes) if total_minutes else 0
+    g1, g2, g3, g4 = st.columns(4)
+    g1.metric("Top genre", known.iloc[0]["Genre"] if not known.empty else "-")
+    g2.metric("Genres heard", f"{len(known):,}")
+    g3.metric("Genre coverage", f"{coverage:.1f}%")
+    g4.metric("Unknown minutes", f"{unknown_minutes:,.0f}")
+    st.caption(
+        "Genres come from cached Spotify artist data plus `data/artist_genres.json` overrides. "
+        "Artists can have several genres, so each play's minutes are split evenly across them "
+        "and the totals still match your listening time. 'Unknown' means no genre is cached."
+    )
+
+    share = genre_share_table(summary, limit=10)
+    if not share.empty:
+        left, right = st.columns(2)
+        with left:
+            st.caption("Genre share of listening minutes")
+            st.altair_chart(
+                donut_chart(share, "Genre", extra=("Streams", "Artists")),
+                width="stretch",
+            )
+        with right:
+            st.caption("Top genres by minutes")
+            st.altair_chart(bar_chart(share, "Genre", "Minutes"), width="stretch")
+        st.dataframe(
+            share,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Minutes": st.column_config.NumberColumn("Minutes", format="%.1f"),
+                "Streams": st.column_config.NumberColumn("Streams", format="%.0f"),
+                "Artists": st.column_config.NumberColumn("Artists", format="%.0f"),
+                "Share %": st.column_config.NumberColumn("Share %", format="%.1f%%"),
+            },
+        )
+
+    by_month = genre_monthly(rows, limit=8)
+    if not by_month.empty:
+        st.caption("Genre evolution by month")
+        st.altair_chart(
+            alt.Chart(by_month)
+            .mark_area(opacity=0.85)
+            .encode(
+                x=alt.X("Month:T", title="Month"),
+                y=alt.Y("Minutes:Q", title="Minutes", stack=True),
+                color=alt.Color(
+                    "Genre:N", title=None, scale=alt.Scale(scheme="tableau10")
+                ),
+                tooltip=[
+                    alt.Tooltip("Month:T", title="Month"),
+                    alt.Tooltip("Genre:N"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                ],
+            )
+            .properties(height=260),
+            width="stretch",
+        )
+
+    diversity = genre_diversity(rows)
+    if not diversity.empty:
+        st.caption("Genre variety and newly discovered genres by month")
+        st.altair_chart(
+            alt.layer(
+                alt.Chart(diversity)
+                .mark_bar(color="#276234")
+                .encode(
+                    x=alt.X("Month:T", title="Month"),
+                    y=alt.Y("New genres:Q", title="New genres"),
+                ),
+                alt.Chart(diversity)
+                .mark_line(point=True, color="#1DB954")
+                .encode(
+                    x=alt.X("Month:T", title="Month"),
+                    y=alt.Y(
+                        "Genres:Q",
+                        title="Unique genres",
+                        axis=alt.Axis(orient="right"),
+                    ),
+                ),
+            ).properties(height=220),
+            width="stretch",
+        )
+
+    heatmap = artist_genre_heatmap(rows)
+    if not heatmap.empty:
+        st.caption("Top artists × genres")
+        st.altair_chart(
+            alt.Chart(heatmap)
+            .mark_rect()
+            .encode(
+                x=alt.X("Genre:N", title=None, axis=alt.Axis(labelAngle=-45)),
+                y=alt.Y("Artist:N", title=None),
+                color=alt.Color("Minutes:Q", scale=alt.Scale(scheme="greens")),
+                tooltip=[
+                    alt.Tooltip("Artist:N"),
+                    alt.Tooltip("Genre:N"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                ],
+            )
+            .properties(height=max(240, len(heatmap["Artist"].unique()) * 28)),
+            width="stretch",
+        )
+
+
+def render_deep_cuts(
+    frame: pd.DataFrame,
+    genres: dict[str, list[str]],
+    media: dict[tuple[str, str], str],
+) -> None:
+    """Listening-personality charts, streaks, loyalty, and discovery curves."""
+    st.subheader("Listening fingerprint")
+    sessions = listening_sessions(frame)
+    streaks = active_streaks(frame)
+    dna = listening_dna(frame, sessions)
+    rows = genre_rows(frame, genres) if genres else None
+
+    longest_streak = int(streaks.iloc[0]["Days"]) if not streaks.empty else 0
+    one_play = int(
+        track_loyalty_bins(frame).loc[lambda t: t["Plays"] == "1", "Tracks"].sum()
+    )
+    discovery_score = float(dna.loc[dna["Dimension"] == "Discovery", "Score"].iloc[0]) if not dna.empty else 0
+    f1, f2, f3, f4 = st.columns(4)
+    f1.metric("Longest streak", f"{longest_streak:,} days")
+    f2.metric("Discovery score", f"{discovery_score:.0f}/100")
+    f3.metric("One-play tracks", f"{one_play:,}")
+    f4.metric("Active days", f"{frame['day_date'].nunique():,}")
+
+    if not dna.empty:
+        order = list(dna["Dimension"])
+        st.caption("Your listening DNA")
+        radar_base = alt.Chart(dna).encode(
+            theta=alt.Theta("Dimension:N", sort=order, stack=None),
+            radius=alt.Radius(
+                "Score:Q",
+                scale=alt.Scale(type="linear", domain=[0, 100], zero=True),
+                title="Score",
+            ),
+            tooltip=[
+                alt.Tooltip("Dimension:N"),
+                alt.Tooltip("Score:Q", format=".1f"),
+                alt.Tooltip("Detail:N"),
+            ],
+        )
+        left, right = st.columns([1, 2])
+        with left:
+            st.altair_chart(
+                alt.layer(
+                    radar_base.mark_area(opacity=0.25, color="#1DB954"),
+                    radar_base.mark_line(point=True, color="#1DB954"),
+                ).properties(height=340, width=360),
+                width="stretch",
+            )
+        with right:
+            st.dataframe(
+                dna,
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "Score": st.column_config.ProgressColumn(
+                        "Score", min_value=0, max_value=100, format="%.0f"
+                    )
+                },
+            )
+
+    curve = discovery_curve(frame)
+    if not curve.empty:
+        st.caption("Discovery curve — cumulative unique tracks and artists")
+        curve_base = alt.Chart(curve).encode(x=alt.X("Month:T", title="Month"))
+        st.altair_chart(
+            alt.layer(
+                curve_base.mark_area(opacity=0.2, color="#1DB954").encode(
+                    y=alt.Y("Tracks:Q", title="Unique tracks")
+                ),
+                curve_base.mark_line(point=True, color="#1DB954").encode(
+                    y=alt.Y("Tracks:Q", title="Unique tracks")
+                ),
+                curve_base.mark_line(point=True, color="#b49bff").encode(
+                    y=alt.Y("Artists:Q", title="Unique artists", axis=alt.Axis(orient="right"))
+                ),
+            ).properties(height=240),
+            width="stretch",
+        )
+
+    quadrants = artist_quadrants(frame, rows, limit=60)
+    if not quadrants.empty:
+        st.caption("Artist loyalty map — big bubbles are artists you played most often")
+        st.altair_chart(
+            alt.Chart(quadrants)
+            .mark_circle(opacity=0.75)
+            .encode(
+                x=alt.X("Months:Q", title="Months with plays"),
+                y=alt.Y("Minutes:Q", title="Minutes"),
+                size=alt.Size("Streams:Q", title="Streams", scale=alt.Scale(range=[30, 900])),
+                color=alt.Color("Top genre:N", title=None, scale=alt.Scale(scheme="tableau10")),
+                tooltip=[
+                    alt.Tooltip("Artist:N"),
+                    alt.Tooltip("Top genre:N"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                    alt.Tooltip("Streams:Q", format=",.0f"),
+                    alt.Tooltip("Months:Q", format=",.0f"),
+                    alt.Tooltip("First:T", title="First heard"),
+                    alt.Tooltip("Last:T", title="Last heard"),
+                ],
+            )
+            .properties(height=380),
+            width="stretch",
+        )
+
+    loyalty = track_loyalty_bins(frame)
+    if not loyalty.empty:
+        st.caption("Track loyalty — how many songs you played once vs on repeat")
+        st.altair_chart(bar_chart(loyalty, "Plays", "Tracks"), width="stretch")
+
+    fingerprint = month_fingerprint(frame, rows)
+    if not fingerprint.empty:
+        fingerprint["Cover"] = [
+            media.get(("album", album)) for album in fingerprint["Top album"]
+        ]
+        fingerprint["Month"] = fingerprint["Month"].dt.strftime("%b %Y")
+        fingerprint["Minutes"] = fingerprint["Minutes"].round(0)
+        st.caption("Your month-by-month listening fingerprint")
+        st.dataframe(
+            fingerprint[
+                [
+                    "Cover", "Month", "Minutes", "Tracks",
+                    "Top artist", "Top album", "Top genre",
+                ]
+            ],
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Cover": st.column_config.ImageColumn("Cover", width="small"),
+                "Minutes": st.column_config.NumberColumn("Minutes", format="%.0f"),
+                "Tracks": st.column_config.NumberColumn("Tracks", format="%.0f"),
             },
         )
 
@@ -735,6 +1024,7 @@ def render_stats() -> None:
     fingerprint = db_fingerprint(db_path)
     df = load_streams(db_path, start_iso, end_iso, fingerprint)
     media = load_artwork(db_path, fingerprint)
+    genres = load_genres(db_path, fingerprint)
     if start_iso or end_iso:
         st.caption(f"UTC bounds: {start_iso or 'beginning'} → {end_iso or 'now'}")
     if df.empty:
@@ -787,11 +1077,14 @@ def render_stats() -> None:
 
     tabs = st.tabs(
         [
-            "Tracks", "Artists", "Albums", "Wrapped", "Activity clock",
-            "Recent streams", "Data info",
+            "Tracks", "Artists", "Albums", "Wrapped", "Genres", "Deep cuts",
+            "Activity clock", "Recent streams", "Data info",
         ]
     )
-    tracks_tab, artists_tab, albums_tab, wrapped_tab, activity_tab, recent_tab, info_tab = tabs
+    (
+        tracks_tab, artists_tab, albums_tab, wrapped_tab, genres_tab,
+        deep_tab, activity_tab, recent_tab, info_tab,
+    ) = tabs
     with tracks_tab:
         show_rankings(frame, "track_name", "tracks", media)
     with artists_tab:
@@ -801,6 +1094,10 @@ def render_stats() -> None:
 
     with wrapped_tab:
         render_wrapped(frame, media, tz_name)
+    with genres_tab:
+        render_genres(frame, genres)
+    with deep_tab:
+        render_deep_cuts(frame, genres, media)
 
     with activity_tab:
         st.subheader("Listening activity")

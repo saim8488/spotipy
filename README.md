@@ -51,6 +51,10 @@ No paid API plan, no cloud database, no hardcoded secrets.
    Both JSON formats are supported; overlaps with the poller are deduplicated. Adjust
    `--min-date` to your account-creation year if Spotify included impossible old rows.
    Optionally backfill covers/photos for older rows with `python fetch_artwork.py`.
+   For genre analytics, cache artist genres with `python fetch_genres.py --max-artists 200`.
+   Until Spotify's API limit clears, copy `artist_genres.example.json` to
+   `data/artist_genres.json` and fill in a few artists manually; the dashboard reads that
+   override file too.
 6. **View the dashboard**:
    ```bash
    streamlit run dashboard.py
@@ -287,6 +291,11 @@ The dashboard provides:
   artist timelines, new-vs-repeat discovery bars, a GitHub-style listening calendar,
   longest sessions, number-one track each month, and highlight cards (top artist/track/album,
   peak day, most active hour, longest session)
+- A **Genres** tab with genre share donuts, genre leaderboards, weighted monthly genre evolution,
+  genre variety/new-discovery trends, and a top-artist × genre heatmap. Minutes are split evenly
+  across an artist's genres so totals still match your listening time.
+- A **Deep cuts** tab with a listening-DNA radar, discovery curve, artist loyalty quadrant,
+  track-repeat distribution, longest active streak, and a month-by-month fingerprint table
 - Listening clock: streams by hour, by weekday, and a day × hour heatmap; minutes per day
   with a **clickable day drill-down** — click a point to see that day's totals, hourly graph,
   artist/track share donuts, a cumulative-minute timeline, top tracks/artists/albums,
@@ -315,8 +324,9 @@ CREATE TABLE streams (
 Both sources are normalized to the same UTC timestamp format, so a play seen by the API and
 later found in the GDPR export collapses into one row via `INSERT OR IGNORE`.
 
-Image URLs are kept in a separate `media(kind, entity_key, image_url, updated_at)` table, so the
-`streams` schema above stays exactly as specified.
+Image URLs are kept in a separate `media(kind, entity_key, image_url, updated_at)` table, and
+Spotify artist genres in `artist_genres(artist_name, genres, source, updated_at)`, so the `streams`
+schema above stays exactly as specified.
 
 ## Scripts
 
@@ -327,6 +337,7 @@ Image URLs are kept in a separate `media(kind, entity_key, image_url, updated_at
 | `fetch_current_tops.py` | Save ranked top track/artist snapshots to `data/tops/` |
 | `import_extended_history.py` | Bulk-import GDPR JSON exports (basic last-year or extended all-time) |
 | `fetch_artwork.py` | Backfill cached covers/photos for older rows |
+| `fetch_genres.py` | Cache Spotify artist genres for the Genres tab (never called by the dashboard) |
 | `remove_hacked_history.py` | One-off cleanup for the unauthorised 2024-11-07/08 plays (dry-run by default; backs up before deleting) |
 | `dashboard.py` | Local Streamlit stats app |
 | `workflow.template.yml` | Copy to `.github/workflows/poll_recent.yml` to enable free cron |
@@ -334,7 +345,13 @@ Image URLs are kept in a separate `media(kind, entity_key, image_url, updated_at
 
 ```bash
 python fetch_current_tops.py --limit 20
+python fetch_genres.py --dry-run
+python fetch_genres.py --max-artists 200
 ```
+
+For manual genre overrides, copy `artist_genres.example.json` to `data/artist_genres.json` and
+edit it (a JSON object of `"Artist": ["genre", ...]`). Cached Spotify results win over manual
+overrides; empty Spotify results never erase a manual entry.
 
 ## Troubleshooting
 
@@ -344,6 +361,8 @@ python fetch_current_tops.py --limit 20
 - **"Could not refresh the cached token"** — the refresh token was revoked or expired; re-run
   `python setup_auth.py --force` (and update `SPOTIPY_CACHE_JSON` if using Actions).
 - **HTTP 429 / temporary 5xx** — scripts back off automatically and honour `Retry-After`.
+- **Genre tab says no genres are cached** — run `fetch_genres.py` once the Spotify limit clears, or
+  add manual entries to `data/artist_genres.json`. The dashboard never calls Spotify.
 - **No rows in dashboard** — check the on-page date range and **More filters** source/DB path; run
   `python poll_recent.py` or the importer first. If only recent plays appear, import your
   Extended Streaming History — the API only exposes a rolling 50-item window.

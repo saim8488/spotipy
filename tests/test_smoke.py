@@ -13,28 +13,41 @@ import pandas as pd
 from pathlib import Path
 from unittest.mock import patch
 
+import fetch_genres
 import import_extended_history as importer
 import poll_recent
 import remove_hacked_history as cleanup
 import setup_auth
 from spotify_history.analytics import (
+    active_streaks,
+    artist_quadrants,
     calendar_heatmap,
+    discovery_curve,
     discovery_split,
+    genre_diversity,
+    genre_rows,
+    genre_share_table,
+    genre_summary,
+    listening_dna,
     listening_sessions,
     monthly_summary,
     share_table,
     top_artist_months,
     top_song_each_month,
+    track_loyalty_bins,
 )
 from spotify_history.config import ConfigError
 from spotify_history.db import (
     connect,
     db_fingerprint,
     insert_streams,
+    load_artist_genres,
     load_media,
     make_stream,
+    upsert_artist_genres,
     upsert_media,
 )
+from spotify_history.genres import load_all_genres
 from spotify_history.utils import (
     SpotifyRateLimit,
     artwork_from_track,
@@ -370,6 +383,87 @@ class AnalyticsTests(unittest.TestCase):
         table = top_song_each_month(self.sample_frame())
         self.assertEqual(list(table["Month"]), [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-02-01")])
         self.assertEqual(list(table["Track"]), ["One", "Three"])
+
+    def test_genre_minutes_preserve_total(self) -> None:
+        genres = {"artist a": ["metal", "rock"], "Artist B": ["hip hop"], "ARTIST C": ["metal"]}
+        rows = genre_rows(self.sample_frame(), genres)
+        summary = genre_summary(rows)
+        self.assertAlmostEqual(float(summary["Minutes"].sum()), 12.0)
+        self.assertEqual(list(summary["Genre"]), ["metal", "rock", "hip hop"])
+
+    def test_genre_share_table(self) -> None:
+        genres = {"artist a": ["metal", "rock"], "Artist B": ["hip hop"], "ARTIST C": ["metal"]}
+        summary = genre_summary(genre_rows(self.sample_frame(), genres))
+        table = genre_share_table(summary, limit=2)
+        self.assertEqual(list(table["Genre"]), ["metal", "rock", "Other"])
+        self.assertEqual(list(table["Share %"]), [62.5, 29.2, 8.3])
+
+    def test_genre_diversity_and_monthly(self) -> None:
+        genres = {"artist a": ["metal", "rock"], "Artist B": ["hip hop"], "ARTIST C": ["metal"]}
+        rows = genre_rows(self.sample_frame(), genres)
+        diversity = genre_diversity(rows)
+        self.assertEqual(list(diversity["Genres"]), [3, 1])
+        self.assertEqual(list(diversity["New genres"]), [3, 0])
+
+    def test_artist_quadrants_and_discovery_curve(self) -> None:
+        quadrants = artist_quadrants(self.sample_frame())
+        self.assertEqual(list(quadrants["Artist"])[:2], ["Artist A", "Artist C"])
+        curve = discovery_curve(self.sample_frame())
+        self.assertEqual(list(curve["Tracks"]), [2, 3])
+        self.assertEqual(list(curve["Artists"]), [2, 3])
+
+    def test_streaks_loyalty_and_dna(self) -> None:
+        frame = self.sample_frame()
+        self.assertEqual(int(active_streaks(frame).iloc[0]["Days"]), 2)
+        bins = track_loyalty_bins(frame)
+        self.assertEqual(
+            {row.Plays: row.Tracks for row in bins.itertuples(index=False) if row.Tracks},
+            {"3-5": 1, "1": 2},
+        )
+        dna = listening_dna(frame)
+        scores = dict(zip(dna["Dimension"], dna["Score"]))
+        self.assertEqual(scores["Obsession"], 100.0)
+        self.assertEqual(scores["Discovery"], 60.0)
+        self.assertEqual(scores["Variety"], 100.0)
+        self.assertLess(scores["Consistency"], 10.0)
+
+
+class GenreCacheTests(unittest.TestCase):
+    def test_artist_genres_cache_and_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "history.db"
+            rows = [
+                make_stream(
+                    "2024-01-01T10:00:00Z", "spotify:track:1", "Song", "Opeth",
+                    "Album", 180_000, "api",
+                ),
+                make_stream(
+                    "2024-01-01T11:00:00Z", "spotify:track:2", "Song", "Unknown Artist",
+                    "Album", 180_000, "api",
+                ),
+            ]
+            insert_streams(rows, db_path=db_path)
+            upsert_artist_genres(
+                [("opeth", ["death metal"]), ("Unknown Artist", [])], db_path=db_path
+            )
+            self.assertEqual(load_artist_genres(db_path)["opeth"], ["death metal"])
+
+            override_path = Path(tmp) / "genres.json"
+            override_path.write_text(
+                json.dumps(
+                    {
+                        "Opeth": ["progressive metal"],
+                        "Unknown Artist": ["manual genre"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            combined = load_all_genres(db_path, override_path)
+            self.assertEqual(combined["opeth"], ["death metal"])
+            self.assertEqual(combined["unknown artist"], ["manual genre"])
+
+            self.assertEqual(fetch_genres.missing_artists(db_path), [])
+            self.assertEqual(len(fetch_genres.missing_artists(db_path, refresh=True)), 2)
 
 
 class DateRangeTests(unittest.TestCase):

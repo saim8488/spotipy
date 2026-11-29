@@ -14,6 +14,17 @@ def _month_column(frame: pd.DataFrame) -> pd.Series:
     return pd.to_datetime(frame["local_dt"].dt.strftime(MONTH_FORMAT))
 
 
+def _day_series(frame: pd.DataFrame) -> pd.Series:
+    """Local dates as naive datetimes, whether or not the dashboard added day_date."""
+    if "day_date" in frame.columns:
+        return pd.to_datetime(frame["day_date"], errors="coerce")
+    return pd.to_datetime(frame["local_dt"].dt.strftime("%Y-%m-%d"), errors="coerce")
+
+
+def _hour_series(frame: pd.DataFrame) -> pd.Series:
+    return frame["hour"] if "hour" in frame.columns else frame["local_dt"].dt.hour
+
+
 def share_table(
     frame: pd.DataFrame, key: str, *, limit: int = 8
 ) -> pd.DataFrame:
@@ -151,3 +162,303 @@ def top_song_each_month(frame: pd.DataFrame) -> pd.DataFrame:
         .sort_values("Month")[columns]
         .reset_index(drop=True)
     )
+
+
+def normalize_genre_map(genres: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Case-insensitive copy of an artist → genres map."""
+    result: dict[str, list[str]] = {}
+    for artist, values in (genres or {}).items():
+        cleaned = [str(genre).strip() for genre in values if str(genre).strip()]
+        if cleaned:
+            result[str(artist).casefold()] = cleaned
+    return result
+
+
+def genre_rows(
+    frame: pd.DataFrame,
+    genres: dict[str, list[str]],
+    *,
+    unknown: str = "Unknown",
+) -> pd.DataFrame:
+    """Explode streams into genre rows with minutes split across each artist's genres."""
+    columns = ["Month", "Genre", "Artist", "_minutes", "Streams"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+
+    lookup = normalize_genre_map(genres)
+    artists = frame["artist_name"].astype("string").fillna("")
+    genre_lists = artists.map(lambda name: lookup.get(str(name).casefold()) or [unknown])
+    work = frame.assign(Genre=genre_lists, Artist=artists.astype(str))
+    work["Weight"] = work["Genre"].map(lambda items: 1.0 / max(1, len(items)))
+    work = work.explode("Genre")
+    work["_minutes"] = pd.to_numeric(work["_minutes"], errors="coerce").fillna(0) * work["Weight"]
+    work["Streams"] = work["Weight"]
+    work["Month"] = _month_column(work)
+    return work[columns]
+
+
+def genre_summary(rows: pd.DataFrame) -> pd.DataFrame:
+    """Totals per genre; minutes are weighted so the grand total is preserved."""
+    columns = ["Genre", "Minutes", "Streams", "Artists"]
+    if rows.empty:
+        return pd.DataFrame(columns=columns)
+    return (
+        rows.groupby("Genre", observed=True)
+        .agg(
+            Minutes=("_minutes", "sum"),
+            Streams=("Streams", "sum"),
+            Artists=("Artist", "nunique"),
+        )
+        .reset_index()
+        .sort_values("Minutes", ascending=False)
+        .reset_index(drop=True)
+    )
+
+
+def genre_share_table(summary: pd.DataFrame, *, limit: int = 8) -> pd.DataFrame:
+    """Top genres plus an Other slice, with shares of weighted minutes."""
+    columns = ["Genre", "Minutes", "Streams", "Artists", "Share %"]
+    if summary.empty:
+        return pd.DataFrame(columns=columns)
+    total = float(summary["Minutes"].sum())
+    if total <= 0:
+        return pd.DataFrame(columns=columns)
+
+    table = summary.head(limit).copy()
+    remainder = summary.iloc[limit:]
+    if not remainder.empty:
+        table.loc[len(table)] = {
+            "Genre": "Other",
+            "Minutes": float(remainder["Minutes"].sum()),
+            "Streams": float(remainder["Streams"].sum()),
+            "Artists": 0,
+        }
+    table["Share %"] = (table["Minutes"] / total * 100).round(1)
+    return table[columns].reset_index(drop=True)
+
+
+def genre_monthly(rows: pd.DataFrame, *, limit: int = 8) -> pd.DataFrame:
+    """Monthly weighted minutes for the most-listened genres."""
+    columns = ["Month", "Genre", "Minutes"]
+    if rows.empty:
+        return pd.DataFrame(columns=columns)
+    top = rows.groupby("Genre", observed=True)["_minutes"].sum().nlargest(limit).index
+    work = rows[rows["Genre"].isin(top)]
+    return (
+        work.groupby(["Month", "Genre"], observed=True)
+        .agg(Minutes=("_minutes", "sum"))
+        .reset_index()
+        .sort_values(["Month", "Minutes"], ascending=[True, False])
+    )
+
+
+def genre_diversity(rows: pd.DataFrame) -> pd.DataFrame:
+    """Unique genres per month and genres heard for the first time that month."""
+    columns = ["Month", "Genres", "New genres"]
+    known = rows[rows["Genre"] != "Unknown"] if "Genre" in rows else rows
+    if known.empty:
+        return pd.DataFrame(columns=columns)
+    first_month = known.groupby("Genre", observed=True)["Month"].min()
+    monthly = (
+        known.groupby("Month", observed=True)
+        .agg(Genres=("Genre", "nunique"), Minutes=("_minutes", "sum"))
+        .reset_index()
+        .sort_values("Month")
+    )
+    monthly["New genres"] = [
+        int((first_month == month).sum()) for month in monthly["Month"]
+    ]
+    return monthly[columns]
+
+
+def artist_genre_heatmap(rows: pd.DataFrame, *, artists: int = 12, genres: int = 8) -> pd.DataFrame:
+    """Weighted minutes for top artists × top genres."""
+    columns = ["Artist", "Genre", "Minutes"]
+    if rows.empty:
+        return pd.DataFrame(columns=columns)
+    top_artists = rows.groupby("Artist", observed=True)["_minutes"].sum().nlargest(artists).index
+    top_genres = rows.groupby("Genre", observed=True)["_minutes"].sum().nlargest(genres).index
+    work = rows[rows["Artist"].isin(top_artists) & rows["Genre"].isin(top_genres)]
+    return (
+        work.groupby(["Artist", "Genre"], observed=True)
+        .agg(Minutes=("_minutes", "sum"))
+        .reset_index()
+    )
+
+
+def artist_quadrants(
+    frame: pd.DataFrame,
+    rows: pd.DataFrame | None = None,
+    *,
+    limit: int = 60,
+) -> pd.DataFrame:
+    """Artist loyalty map: minutes vs active months, sized by stream count."""
+    columns = ["Artist", "Minutes", "Streams", "Tracks", "Months", "Top genre", "First", "Last"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Month=_month_column(frame))
+    table = (
+        work.groupby("artist_name", dropna=True)
+        .agg(
+            Minutes=("_minutes", "sum"),
+            Streams=("track_name", "size"),
+            Tracks=("track_uri", "nunique"),
+            Months=("Month", "nunique"),
+            First=("local_dt", "min"),
+            Last=("local_dt", "max"),
+        )
+        .reset_index()
+        .rename(columns={"artist_name": "Artist"})
+    )
+    if rows is not None and not rows.empty:
+        top_genre = (
+            rows.sort_values("_minutes", ascending=False)
+            .groupby("Artist", observed=True)["Genre"]
+            .first()
+        )
+        table["Top genre"] = table["Artist"].map(top_genre).fillna("Unknown")
+    else:
+        table["Top genre"] = "Unknown"
+    return table.sort_values("Minutes", ascending=False).head(limit)[columns].reset_index(drop=True)
+
+
+def discovery_curve(frame: pd.DataFrame) -> pd.DataFrame:
+    """Cumulative unique tracks and artists heard by month."""
+    columns = ["Month", "Tracks", "Artists"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    ordered = frame.sort_values("played_dt")
+    work = ordered.assign(
+        NewTrack=(~ordered.duplicated("track_uri")).astype(int),
+        NewArtist=(~ordered.duplicated("artist_name")).astype(int),
+        Month=_month_column(ordered),
+    )
+    monthly = (
+        work.groupby("Month", observed=True)
+        .agg(Tracks=("NewTrack", "sum"), Artists=("NewArtist", "sum"))
+        .sort_index()
+        .cumsum()
+        .reset_index()
+    )
+    return monthly[columns]
+
+
+def active_streaks(frame: pd.DataFrame) -> pd.DataFrame:
+    """Consecutive active-day streaks, longest first."""
+    columns = ["Start", "End", "Days"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    days = _day_series(frame).dropna().drop_duplicates().sort_values()
+    if days.empty:
+        return pd.DataFrame(columns=columns)
+    groups = days.diff().ne(timedelta(days=1)).cumsum()
+    streaks = (
+        days.groupby(groups)
+        .agg(Start="min", End="max", Days="size")
+        .reset_index(drop=True)
+        .sort_values("Days", ascending=False)
+        .reset_index(drop=True)
+    )
+    return streaks[columns]
+
+
+def track_loyalty_bins(frame: pd.DataFrame) -> pd.DataFrame:
+    """Distribution of tracks by how often they were played."""
+    columns = ["Plays", "Tracks", "Streams"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    counts = frame.groupby("track_uri", dropna=True).size()
+    if counts.empty:
+        return pd.DataFrame(columns=columns)
+    labels = ["1", "2", "3-5", "6-10", "11-25", "26-50", "51-100", "100+"]
+    binned = pd.cut(
+        counts,
+        bins=[0, 1, 2, 5, 10, 25, 50, 100, float("inf")],
+        labels=labels,
+        right=True,
+        include_lowest=True,
+    )
+    streams = counts.groupby(binned, observed=False).sum().reindex(labels, fill_value=0)
+    table = binned.groupby(binned, observed=False).size().reindex(labels, fill_value=0)
+    return pd.DataFrame(
+        {
+            "Plays": labels,
+            "Tracks": [int(value) for value in table],
+            "Streams": [int(value) for value in streams],
+        }
+    )
+
+
+def listening_dna(frame: pd.DataFrame, sessions: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Seven normalized Wrapped-style personality scores."""
+    columns = ["Dimension", "Score", "Detail"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    total_streams = max(1, len(frame))
+    total_minutes = max(float(frame["_minutes"].sum()), 1.0)
+
+    ordered = frame.sort_values("played_dt")
+    artist_share = float(frame.groupby("artist_name")["_minutes"].sum().max()) / total_minutes
+    new_share = float((~ordered.duplicated("track_uri")).sum()) / total_streams
+    hours = _hour_series(frame)
+    night_share = float(frame.loc[(hours >= 22) | (hours < 5), "_minutes"].sum()) / total_minutes
+    weekend_share = float(frame.loc[frame["local_dt"].dt.dayofweek >= 5, "_minutes"].sum()) / total_minutes
+
+    days = _day_series(frame).dropna().drop_duplicates().sort_values()
+    span_days = max(1, int((days.max() - days.min()).days) + 1) if not days.empty else 1
+    consistency = len(days) / span_days
+    variety = frame["artist_name"].nunique() / total_streams * 4
+
+    if sessions is None:
+        sessions = listening_sessions(frame)
+    best_session = float(sessions["Minutes"].max()) if not sessions.empty else 0.0
+
+    def score(value: float) -> float:
+        return round(min(100.0, max(0.0, value * 100)), 1)
+
+    return pd.DataFrame(
+        [
+            ("Obsession", min(1.0, artist_share * 3), f"{artist_share:.1%} of minutes from one artist"),
+            ("Discovery", new_share, f"{new_share:.1%} of plays were first hearings here"),
+            ("Variety", min(1.0, variety), f"{frame['artist_name'].nunique():,} artists in {total_streams:,} plays"),
+            ("Consistency", consistency, f"{len(days):,} of {span_days:,} days had plays"),
+            ("Night owl", night_share, f"{night_share:.1%} of minutes after 22:00 or before 05:00"),
+            ("Weekend", weekend_share, f"{weekend_share:.1%} of minutes on Saturday/Sunday"),
+            ("Depth", min(1.0, best_session / 240), f"Longest session: {best_session:,.0f} min"),
+        ],
+        columns=columns,
+    ).assign(Score=lambda table: table["Score"].map(score))
+
+
+def month_fingerprint(frame: pd.DataFrame, rows: pd.DataFrame | None = None) -> pd.DataFrame:
+    """One row per month with its top artist, album and (optionally) genre."""
+    columns = ["Month", "Minutes", "Streams", "Tracks", "Top artist", "Top album", "Top genre"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Month=_month_column(frame))
+    table = monthly_summary(work)[["Month", "Minutes", "Streams", "Tracks"]]
+
+    def winner(column: str, label: str) -> pd.Series:
+        totals = (
+            work.groupby(["Month", column], dropna=True)["_minutes"]
+            .sum()
+            .reset_index(name="Minutes")
+        )
+        if totals.empty:
+            return pd.Series(index=table.index, dtype=object)
+        best = totals.loc[totals.groupby("Month")["Minutes"].idxmax()]
+        return best.set_index("Month")[column].reindex(table["Month"])
+
+    table["Top artist"] = list(winner("artist_name", "artist"))
+    table["Top album"] = list(winner("album_name", "album"))
+    if rows is not None and not rows.empty:
+        genres = (
+            rows.groupby(["Month", "Genre"], observed=True)["_minutes"]
+            .sum()
+            .reset_index(name="Minutes")
+        )
+        best = genres.loc[genres.groupby("Month")["Minutes"].idxmax()]
+        table["Top genre"] = list(best.set_index("Month")["Genre"].reindex(table["Month"]))
+    else:
+        table["Top genre"] = "Unknown"
+    return table[columns]
