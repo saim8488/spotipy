@@ -13,7 +13,12 @@ from spotipy.exceptions import SpotifyException
 
 ISO_UTC = "%Y-%m-%dT%H:%M:%SZ"
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+MAX_RETRY_WAIT = 120.0
 T = TypeVar("T")
+
+
+class SpotifyRateLimit(Exception):
+    """Spotify asked for a wait too long to continue a batch job."""
 
 
 def normalize_utc_timestamp(value: Any) -> str | None:
@@ -161,7 +166,14 @@ def retry_call(
             status = getattr(exc, "http_status", None)
             if status not in RETRYABLE_STATUS or attempt == max_retries:
                 raise
-            delay = _retry_after_seconds(exc) or min(base_delay * 2 ** (attempt - 1), 60.0)
+            delay = _retry_after_seconds(exc)
+            if status == 429 and (delay is None or delay > MAX_RETRY_WAIT):
+                detail = "" if delay is None else f"; retry after {delay / 60:.1f} min"
+                raise SpotifyRateLimit(
+                    f"Spotify rate limit active{detail}. Pause this job and try again later."
+                ) from exc
+            if delay is None:
+                delay = min(base_delay * 2 ** (attempt - 1), 60.0)
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
             if attempt == max_retries:
                 raise

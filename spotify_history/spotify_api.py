@@ -47,7 +47,14 @@ def get_client(*, interactive: bool = False) -> spotipy.Spotify:
         ) from exc
     if not token:
         raise ConfigError("Spotify authorization failed; re-run `python setup_auth.py`.")
-    return spotipy.Spotify(auth_manager=oauth)
+    # Let retry_call own the backoff: Spotipy/urllib3 otherwise sleeps for the full
+    # Retry-After period, which can be many hours on a hard app-level limit.
+    return spotipy.Spotify(
+        auth_manager=oauth,
+        requests_timeout=10,
+        retries=0,
+        status_retries=0,
+    )
 
 
 def api_call(label: str, func, *args, max_retries: int = 5, **kwargs):

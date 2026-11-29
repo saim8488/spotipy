@@ -14,7 +14,7 @@ from pathlib import Path
 from spotify_history.config import DB_PATH
 from spotify_history.db import connect, load_media, upsert_media
 from spotify_history.spotify_api import api_call, get_client
-from spotify_history.utils import chunks, first_image
+from spotify_history.utils import SpotifyRateLimit, chunks, first_image
 
 
 def missing_entries(db_path: Path) -> tuple[dict[str, tuple[str, str | None]], list[str]]:
@@ -35,7 +35,7 @@ def missing_entries(db_path: Path) -> tuple[dict[str, tuple[str, str | None]], l
     wanted_tracks: dict[str, tuple[str, str | None]] = {}
     for row in tracks:
         name, album = row["track_name"], row["album_name"]
-        if ("track", name) not in media or (album and ("album", album) not in media):
+        if ("track", name) not in media and (not album or ("album", album) not in media):
             wanted_tracks[row["track_uri"]] = (name, album)
 
     wanted_artists: list[str] = []
@@ -88,6 +88,8 @@ def main() -> int:
                 try:
                     api_call("tracks batch probe", sp.tracks, ids[:1])
                     batch_available = True
+                except SpotifyRateLimit:
+                    raise
                 except Exception:
                     batch_available = False
                     print("Batch track lookup unavailable; using single-track calls.")
@@ -98,6 +100,8 @@ def main() -> int:
                 for tid in ids:
                     try:
                         tracks.append(api_call(f"track {tid}", sp.track, tid))
+                    except SpotifyRateLimit:
+                        raise
                     except Exception as exc:
                         print(f"  skipped track {tid}: {exc}")
 

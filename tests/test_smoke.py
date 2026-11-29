@@ -22,7 +22,13 @@ from spotify_history.db import (
     make_stream,
     upsert_media,
 )
-from spotify_history.utils import artwork_from_track, normalize_utc_timestamp
+from spotipy.exceptions import SpotifyException
+from spotify_history.utils import (
+    SpotifyRateLimit,
+    artwork_from_track,
+    normalize_utc_timestamp,
+    retry_call,
+)
 
 
 class TimestampTests(unittest.TestCase):
@@ -287,6 +293,27 @@ class PollExtractionTests(unittest.TestCase):
         self.assertEqual(row[3], "Artist")
         self.assertEqual(row[5], 200000)
         self.assertEqual(row[6], "api")
+
+
+class RetryTests(unittest.TestCase):
+    def test_long_spotify_rate_limit_fails_fast(self) -> None:
+        limited = SpotifyException(
+            429, -1, "limited", headers={"Retry-After": "72051"}
+        )
+
+        def always_limited() -> None:
+            raise limited
+
+        with self.assertRaises(SpotifyRateLimit):
+            retry_call("test", always_limited, max_retries=5)
+
+        exhausted = SpotifyException(429, -1, "Max Retries reached")
+
+        def no_header() -> None:
+            raise exhausted
+
+        with self.assertRaises(SpotifyRateLimit):
+            retry_call("test", no_header, max_retries=5)
 
 
 if __name__ == "__main__":
