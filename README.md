@@ -282,6 +282,11 @@ The dashboard provides:
   at 15, reduced by single-song dominance and skimmed tracks), **different tracks heard**
   (≥30 s), and total minutes. Albums are grouped by artist + album, and a **Top song %**
   column exposes single-song repetition.
+- A **History explorer** tab with every track, artist, and album in the selected range as
+  searchable/sortable tables: first and last heard, play counts, minutes, share of listening,
+  active days/months, full plays vs quick skips, discovery/play/minute ranks, genres, top
+  song/album, artwork, and CSV download. Spotify exports have no like/save timestamps, so the
+  chronology columns are first/last heard rather than first liked.
 - Date range selector **on the page**: Last 7 days, Last 30 days, Year-to-date,
   **Specific year** (dropdown, including next year), **Custom range** (two date pickers), and
   All time. Every range applies to all analytics; data also refreshes automatically every minute.
