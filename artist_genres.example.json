@@ -4,5 +4,8 @@
   "Gojira": ["death metal", "groove metal", "progressive metal"],
   "Death": ["death metal", "technical death metal"],
   "Deftones": ["alternative metal", "nu metal", "post-metal"],
-  "Radiohead": ["alternative rock", "art rock", "experimental rock"]
+  "Radiohead": ["alternative rock", "art rock", "experimental rock"],
+  "The Killers": ["pop rock"],
+  "Meshuggah": ["djent"],
+  "Soilwork": ["melodic death metal"]
 }
