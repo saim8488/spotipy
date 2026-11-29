@@ -20,6 +20,8 @@ import remove_hacked_history as cleanup
 import setup_auth
 from spotify_history.analytics import (
     active_streaks,
+    album_library,
+    artist_library,
     artist_quadrants,
     calendar_heatmap,
     discovery_curve,
@@ -34,6 +36,7 @@ from spotify_history.analytics import (
     share_table,
     top_artist_months,
     top_song_each_month,
+    track_library,
     track_loyalty_bins,
 )
 from spotify_history.config import ConfigError
@@ -383,6 +386,28 @@ class AnalyticsTests(unittest.TestCase):
         table = top_song_each_month(self.sample_frame())
         self.assertEqual(list(table["Month"]), [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-02-01")])
         self.assertEqual(list(table["Track"]), ["One", "Three"])
+
+    def test_library_tables(self) -> None:
+        frame = self.sample_frame()
+        tracks = track_library(frame)
+        self.assertEqual(list(tracks["Track"]), ["One", "Two", "Three"])
+        self.assertEqual(list(tracks["Plays"]), [3, 1, 1])
+        self.assertEqual(list(tracks["Minutes"]), [7.0, 1.0, 4.0])
+        self.assertEqual(list(tracks["Discovery rank"]), [1, 2, 3])
+        self.assertEqual(tracks.iloc[0]["First heard"], "2024-01-01 10:00")
+
+        artists = artist_library(frame, {"artist a": ["rock", "alternative"]})
+        first = artists[artists["Artist"] == "Artist A"].iloc[0]
+        self.assertEqual(first["Genres"], "alternative, rock")
+        self.assertEqual(first["Tracks"], 1)
+        self.assertEqual(first["Albums"], 1)
+        self.assertEqual(first["Top track"], "One")
+        self.assertEqual(first["Minutes"], 7.0)
+
+        albums = album_library(frame)
+        self.assertEqual(len(albums), 3)
+        self.assertEqual(list(albums["Artist"]), ["Artist A", "Artist B", "Artist C"])
+        self.assertEqual(albums.iloc[0]["Top song"], "One")
 
     def test_genre_minutes_preserve_total(self) -> None:
         genres = {"artist a": ["metal", "rock"], "Artist B": ["hip hop"], "ARTIST C": ["metal"]}
