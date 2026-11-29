@@ -292,7 +292,8 @@ The dashboard provides:
   longest sessions, number-one track each month, and highlight cards (top artist/track/album,
   peak day, most active hour, longest session)
 - A **Genres** tab with genre share donuts, genre leaderboards, weighted monthly genre evolution,
-  genre variety/new-discovery trends, and a top-artist × genre heatmap. Minutes are split evenly
+  genre variety/new-discovery trends, a genre-family spotlight (default: doom), an all-genres
+  table, and a top-artist × genre heatmap. Minutes are split evenly
   across an artist's genres so totals still match your listening time.
 - A **Deep cuts** tab with a listening-DNA radar, discovery curve, artist loyalty quadrant,
   track-repeat distribution, longest active streak, and a month-by-month fingerprint table

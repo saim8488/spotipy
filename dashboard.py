@@ -605,6 +605,38 @@ def render_genres(frame: pd.DataFrame, genres: dict[str, list[str]]) -> None:
             },
         )
 
+    with st.expander("All genres by minutes", expanded=False):
+        st.dataframe(
+            summary,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Minutes": st.column_config.NumberColumn("Minutes", format="%.1f"),
+                "Streams": st.column_config.NumberColumn("Streams", format="%.0f"),
+                "Artists": st.column_config.NumberColumn("Artists", format="%.0f"),
+            },
+        )
+
+    st.caption("Genre spotlight — search a family such as doom, black, core, or rock")
+    term = st.text_input("Genre name contains", value="doom", key="genre_spotlight")
+    if term.strip():
+        matched = summary[
+            summary["Genre"].str.contains(term.strip(), case=False, na=False)
+        ].head(20)
+        if matched.empty:
+            st.caption(f"No cached genre names contain '{term.strip()}'.")
+        else:
+            st.altair_chart(bar_chart(matched, "Genre", "Minutes"), width="stretch")
+            examples = (
+                rows[rows["Genre"].isin(matched["Genre"])]
+                .groupby("Genre", observed=True)["Artist"]
+                .agg(lambda names: ", ".join(sorted(set(names))[:10]))
+                .reindex(matched["Genre"])
+            )
+            for genre, artists in examples.items():
+                if artists:
+                    st.caption(f"**{genre}:** {artists}")
+
     by_month = genre_monthly(rows, limit=8)
     if not by_month.empty:
         st.caption("Genre evolution by month")
