@@ -18,7 +18,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from spotify_history.analytics import (
     active_streaks,
+    album_library,
     artist_genre_heatmap,
+    artist_library,
     artist_quadrants,
     calendar_heatmap,
     discovery_curve,
@@ -35,6 +37,7 @@ from spotify_history.analytics import (
     share_table,
     top_artist_months,
     top_song_each_month,
+    track_library,
     track_loyalty_bins,
 )
 from spotify_history.config import DB_PATH
@@ -839,6 +842,143 @@ def render_deep_cuts(
         )
 
 
+def render_library(
+    frame: pd.DataFrame,
+    genres: dict[str, list[str]],
+    media: dict[tuple[str, str], str],
+    tz_name: str,
+) -> None:
+    """Show the full history as sortable, searchable track/artist/album tables."""
+    st.subheader("Extended history explorer")
+    st.caption(
+        "Every track, artist, and album in the selected date range. Click column headers to "
+        "sort, or use the controls below. Use **First heard** / **Last heard** for chronology "
+        "and the rank columns for all-time order."
+    )
+    st.caption(
+        "Spotify listening exports do not contain like/save timestamps, so there is no "
+        "'first liked' date here; the available dates are first and last heard."
+    )
+
+    kind = st.radio(
+        "Library view", ["Tracks", "Artists", "Albums"],
+        horizontal=True, key="library_kind",
+    )
+    if kind == "Tracks":
+        table = track_library(frame)
+        search_columns = ["Track", "Artist", "Album"]
+    elif kind == "Artists":
+        table = artist_library(frame, genres)
+        search_columns = ["Artist", "Genres", "Top track", "Top album"]
+    else:
+        table = album_library(frame)
+        search_columns = ["Album", "Artist", "Top song"]
+
+    if table.empty:
+        st.info("No library rows in this date range.")
+        return
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric(f"Unique {kind.lower()}", f"{len(table):,}")
+    c2.metric("Plays in view", f"{int(table['Plays'].sum()):,}")
+    c3.metric("Minutes in view", f"{float(table['Minutes'].sum()):,.1f}")
+
+    search = st.text_input(
+        f"Search {kind.lower()}", "", key=f"library_search_{kind}",
+        help="Matches names, artists, albums, genres, or top songs in the current view.",
+    )
+    max_plays = max(1, int(table["Plays"].max()))
+    min_plays = st.number_input(
+        "Minimum plays", min_value=1, max_value=max_plays, value=1, step=1,
+        key=f"library_min_plays_{kind}",
+    )
+    view = table[table["Plays"] >= int(min_plays)].copy()
+    term = search.strip().casefold()
+    if term:
+        mask = (
+            view[search_columns]
+            .astype(str)
+            .apply(lambda column: column.str.contains(term, regex=False))
+            .any(axis=1)
+        )
+        view = view[mask]
+
+    if view.empty:
+        st.info("No rows match those filters.")
+        return
+
+    sortable = [column for column in view.columns if column != "Cover"]
+    default_sort = "First heard" if "First heard" in sortable else sortable[0]
+    sort_column = st.selectbox(
+        "Sort by", sortable,
+        index=sortable.index(default_sort), key=f"library_sort_{kind}",
+    )
+    text_sorts = {
+        "Track", "Artist", "Album", "Genres", "Top track", "Top album", "Top song",
+        "First heard", "Last heard",
+    }
+    order = st.radio(
+        "Order",
+        ["Oldest / lowest first", "Newest / highest first"],
+        horizontal=True,
+        index=0 if sort_column in text_sorts else 1,
+        key=f"library_order_{kind}",
+    )
+    view = view.sort_values(
+        sort_column,
+        ascending=order.startswith("Oldest"),
+        na_position="last",
+        kind="mergesort",
+    ).reset_index(drop=True)
+
+    album_map = frame.groupby("track_name", dropna=True)["album_name"].first()
+    if kind == "Tracks":
+        covers = [
+            cover_for("track_name", name, media, album_map) for name in view["Track"]
+        ]
+    elif kind == "Artists":
+        covers = [media.get(("artist", name)) for name in view["Artist"]]
+    else:
+        covers = [media.get(("album", name)) for name in view["Album"]]
+    view.insert(0, "Cover", covers)
+
+    st.caption(
+        f"Showing {len(view):,} of {len(table):,} rows · "
+        f"Times are shown in {tz_name.strip() or 'UTC'}."
+    )
+    column_config = {
+        "Cover": st.column_config.ImageColumn("Cover", width="small")
+    }
+    for column in (
+        "Plays", "Tracks", "Albums", "Full plays", "Quick skips",
+        "Days heard", "Months heard", "Play rank", "Minute rank", "Discovery rank",
+    ):
+        if column in view.columns:
+            column_config[column] = st.column_config.NumberColumn(column, format="%d")
+    for column in ("Minutes", "Avg play"):
+        if column in view.columns:
+            column_config[column] = st.column_config.NumberColumn(column, format="%.1f")
+    if "Share %" in view.columns:
+        column_config["Share %"] = st.column_config.NumberColumn("Share %", format="%.1f%%")
+    if "Top song %" in view.columns:
+        column_config["Top song %"] = st.column_config.NumberColumn(
+            "Top song %", format="%.1f%%"
+        )
+    st.dataframe(
+        view,
+        hide_index=True,
+        width="stretch",
+        height=620,
+        column_config=column_config,
+    )
+    st.download_button(
+        f"Download {kind.lower()} CSV",
+        data=view.drop(columns=["Cover"]).to_csv(index=False).encode("utf-8-sig"),
+        file_name=f"spotify_{kind.lower()}_history.csv",
+        mime="text/csv",
+    )
+
+
 def normalize_selected_day(value: object) -> str | None:
     """Accept Vega-Lite date strings or epoch seconds/milliseconds."""
     if value is None:
@@ -1109,12 +1249,12 @@ def render_stats() -> None:
 
     tabs = st.tabs(
         [
-            "Tracks", "Artists", "Albums", "Wrapped", "Genres", "Deep cuts",
-            "Activity clock", "Recent streams", "Data info",
+            "Tracks", "Artists", "Albums", "History explorer", "Wrapped", "Genres",
+            "Deep cuts", "Activity clock", "Recent streams", "Data info",
         ]
     )
     (
-        tracks_tab, artists_tab, albums_tab, wrapped_tab, genres_tab,
+        tracks_tab, artists_tab, albums_tab, library_tab, wrapped_tab, genres_tab,
         deep_tab, activity_tab, recent_tab, info_tab,
     ) = tabs
     with tracks_tab:
@@ -1123,6 +1263,8 @@ def render_stats() -> None:
         show_rankings(frame, "artist_name", "artists", media)
     with albums_tab:
         show_albums(frame, media)
+    with library_tab:
+        render_library(frame, genres, media, tz_name)
 
     with wrapped_tab:
         render_wrapped(frame, media, tz_name)
