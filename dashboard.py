@@ -16,6 +16,15 @@ import pandas as pd
 import streamlit as st
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from spotify_history.analytics import (
+    calendar_heatmap,
+    discovery_split,
+    listening_sessions,
+    monthly_summary,
+    share_table,
+    top_artist_months,
+    top_song_each_month,
+)
 from spotify_history.config import DB_PATH
 from spotify_history.db import (
     connect,
@@ -302,6 +311,213 @@ def show_rankings(
             st.altair_chart(bar_chart(table, key, value), width="stretch")
 
 
+def donut_chart(table: pd.DataFrame, label: str) -> alt.Chart:
+    """Donut chart for a share table with Minutes and Share % columns."""
+    return (
+        alt.Chart(table)
+        .mark_arc(innerRadius=58, outerRadius=105)
+        .encode(
+            theta=alt.Theta("Minutes:Q", stack=True),
+            color=alt.Color(
+                f"{label}:N",
+                scale=alt.Scale(scheme="tableau10"),
+                legend=alt.Legend(title=None),
+            ),
+            tooltip=[
+                alt.Tooltip(f"{label}:N"),
+                alt.Tooltip("Minutes:Q", format=",.1f"),
+                alt.Tooltip("Share %:Q", format=",.1f"),
+            ],
+        )
+        .properties(height=250)
+    )
+
+
+def render_wrapped(
+    frame: pd.DataFrame,
+    media: dict[tuple[str, str], str],
+    tz_name: str,
+) -> None:
+    """Spotify Wrapped-style highlights for the selected range."""
+    st.subheader("Wrapped-style highlights")
+
+    top_artist = (
+        frame.groupby("artist_name")["_minutes"].sum().idxmax()
+        if not frame.empty else "-"
+    )
+    top_track = (
+        frame.groupby("track_name")["_minutes"].sum().idxmax()
+        if not frame.empty else "-"
+    )
+    album_winner = album_table(frame, media, "minutes", limit=1)
+    top_album = album_winner.iloc[0]["Album"] if not album_winner.empty else "-"
+    top_hour = frame.groupby("hour")["_minutes"].sum().idxmax()
+    active_hour = f"{int(top_hour):02d}:00"
+    day_minutes = frame.groupby("day_date")["_minutes"].sum()
+    peak_day = f"{day_minutes.idxmax()} · {day_minutes.max():,.0f} min"
+
+    sessions = listening_sessions(frame)
+    if sessions.empty:
+        longest = "-"
+    else:
+        winner = sessions.iloc[0]
+        longest = f"{winner['Start']:%d %b %Y} · {winner['Minutes']:,.0f} min"
+
+    w1, w2, w3 = st.columns(3)
+    w1.metric("Top artist", top_artist)
+    w2.metric("Top track", top_track)
+    w3.metric("Top album", top_album)
+    w4, w5, w6 = st.columns(3)
+    w4.metric("Most active hour", active_hour)
+    w5.metric("Peak day", peak_day)
+    w6.metric("Longest session", longest)
+    st.caption(f"Times use {tz_name.strip() or 'UTC'}; a 30-minute gap starts a new session.")
+
+    artist_share = share_table(frame, "artist_name", limit=8)
+    track_share = share_table(frame, "track_name", limit=8)
+    if not artist_share.empty:
+        st.caption("Where your listening minutes went")
+        left, right = st.columns(2)
+        with left:
+            st.caption("Top artists")
+            st.altair_chart(donut_chart(artist_share, "artist_name"), width="stretch")
+        with right:
+            st.caption("Top tracks")
+            st.altair_chart(donut_chart(track_share, "track_name"), width="stretch")
+        top_ten = share_table(frame, "artist_name", limit=10)
+        concentration = top_ten.loc[top_ten["artist_name"] != "Other", "Share %"].sum()
+        st.caption(f"Your top 10 artists make up {concentration:.1f}% of listening minutes.")
+
+    monthly = monthly_summary(frame)
+    if not monthly.empty:
+        st.caption("Listening by month")
+        base = alt.Chart(monthly).encode(
+            x=alt.X("Month:T", title="Month"),
+            y=alt.Y("Minutes:Q", title="Minutes"),
+        )
+        st.altair_chart(
+            alt.layer(
+                base.mark_area(opacity=0.22, color="#1DB954"),
+                base.mark_line(point=True, color="#1DB954"),
+            ).properties(height=240),
+            width="stretch",
+        )
+
+    artist_months = top_artist_months(frame)
+    if not artist_months.empty:
+        st.caption("Your top artists across the timeline")
+        st.altair_chart(
+            alt.Chart(artist_months)
+            .mark_area(opacity=0.85)
+            .encode(
+                x=alt.X("Month:T", title="Month"),
+                y=alt.Y("Minutes:Q", title="Minutes", stack=True),
+                color=alt.Color(
+                    "Artist:N", title=None, scale=alt.Scale(scheme="tableau10")
+                ),
+                tooltip=[
+                    alt.Tooltip("Month:T", title="Month"),
+                    alt.Tooltip("Artist:N"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                ],
+            )
+            .properties(height=260),
+            width="stretch",
+        )
+
+    discovery = discovery_split(frame)
+    if not discovery.empty:
+        st.caption("New tracks vs repeat plays (first heard within the selected range)")
+        st.altair_chart(
+            alt.Chart(discovery)
+            .mark_bar()
+            .encode(
+                x=alt.X("Month:T", title="Month"),
+                y=alt.Y("Streams:Q", title="Streams", stack=True),
+                color=alt.Color(
+                    "Kind:N",
+                    title=None,
+                    scale=alt.Scale(
+                        domain=["New track", "Repeat play"],
+                        range=["#1DB954", "#6c757d"],
+                    ),
+                ),
+                tooltip=[
+                    alt.Tooltip("Month:T", title="Month"),
+                    alt.Tooltip("Kind:N"),
+                    alt.Tooltip("Streams:Q"),
+                ],
+            )
+            .properties(height=220),
+            width="stretch",
+        )
+
+    calendar = calendar_heatmap(frame)
+    if not calendar.empty:
+        st.caption("Listening calendar (darker weeks mean more minutes)")
+        st.altair_chart(
+            alt.Chart(calendar)
+            .mark_rect()
+            .encode(
+                x=alt.X(
+                    "Week:T",
+                    title=None,
+                    axis=alt.Axis(format="%b %Y", labelAngle=-45),
+                ),
+                y=alt.Y("Day:N", sort=DAY_ORDER, title=None),
+                color=alt.Color("Minutes:Q", scale=alt.Scale(scheme="greens")),
+                tooltip=[
+                    alt.Tooltip("Week:T", title="Week of", format="%Y-%m-%d"),
+                    alt.Tooltip("Day:N"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                ],
+            )
+            .properties(height=220),
+            width="stretch",
+        )
+
+    if not sessions.empty:
+        longest_ten = sessions.head(10).copy()
+        longest_ten["Session"] = longest_ten["Start"].dt.strftime("%d %b %Y %H:%M")
+        st.caption("Longest listening sessions")
+        st.altair_chart(
+            alt.Chart(longest_ten)
+            .mark_bar(color="#1DB954")
+            .encode(
+                x=alt.X("Minutes:Q", title="Minutes"),
+                y=alt.Y("Session:N", sort="-x", title=None),
+                tooltip=[
+                    alt.Tooltip("Session:N"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                    alt.Tooltip("Streams:Q"),
+                    alt.Tooltip("Tracks:Q"),
+                ],
+            )
+            .properties(height=300),
+            width="stretch",
+        )
+
+    monthly_top = top_song_each_month(frame)
+    if not monthly_top.empty:
+        winners = monthly_top.copy()
+        winners["Cover"] = [
+            media.get(("track", row.Track)) or media.get(("album", row.Album))
+            for row in winners.itertuples(index=False)
+        ]
+        winners["Month"] = winners["Month"].dt.strftime("%b %Y")
+        winners = winners[["Cover", "Month", "Track", "Artist", "Minutes"]]
+        st.caption("Number-one track each month")
+        st.dataframe(
+            winners,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Cover": st.column_config.ImageColumn("Cover", width="small"),
+                "Minutes": st.column_config.NumberColumn("Minutes", format="%.0f"),
+            },
+        )
+
+
 def normalize_selected_day(value: object) -> str | None:
     """Accept Vega-Lite date strings or epoch seconds/milliseconds."""
     if value is None:
@@ -405,6 +621,37 @@ def render_day_detail(
                 alt.Tooltip("hour:O", title="Hour"),
                 alt.Tooltip("Streams:Q"),
                 alt.Tooltip("Minutes:Q", format=",.1f"),
+            ],
+        )
+        .properties(height=200),
+        width="stretch",
+    )
+
+    day_artists = share_table(day_frame, "artist_name", limit=8)
+    day_tracks = share_table(day_frame, "track_name", limit=8)
+    if not day_artists.empty:
+        pie_left, pie_right = st.columns(2)
+        with pie_left:
+            st.caption("Artist share that day")
+            st.altair_chart(donut_chart(day_artists, "artist_name"), width="stretch")
+        with pie_right:
+            st.caption("Track share that day")
+            st.altair_chart(donut_chart(day_tracks, "track_name"), width="stretch")
+
+    timeline = day_frame.sort_values("played_dt").copy()
+    timeline["Cumulative minutes"] = timeline["_minutes"].cumsum()
+    st.caption("Cumulative minutes through the day")
+    st.altair_chart(
+        alt.Chart(timeline)
+        .mark_line(point=True, color="#1DB954")
+        .encode(
+            x=alt.X("played_dt:T", title="Time of day"),
+            y=alt.Y("Cumulative minutes:Q", title="Minutes"),
+            tooltip=[
+                alt.Tooltip("played_dt:T", title="Played at"),
+                alt.Tooltip("track_name:N", title="Track"),
+                alt.Tooltip("artist_name:N", title="Artist"),
+                alt.Tooltip("_minutes:Q", title="Minutes", format=",.1f"),
             ],
         )
         .properties(height=200),
@@ -538,15 +785,24 @@ def render_stats() -> None:
             icon="ℹ️",
         )
 
-    tabs = st.tabs(["Tracks", "Artists", "Albums", "Activity clock", "Recent streams", "Data info"])
-    with tabs[0]:
+    tabs = st.tabs(
+        [
+            "Tracks", "Artists", "Albums", "Wrapped", "Activity clock",
+            "Recent streams", "Data info",
+        ]
+    )
+    tracks_tab, artists_tab, albums_tab, wrapped_tab, activity_tab, recent_tab, info_tab = tabs
+    with tracks_tab:
         show_rankings(frame, "track_name", "tracks", media)
-    with tabs[1]:
+    with artists_tab:
         show_rankings(frame, "artist_name", "artists", media)
-    with tabs[2]:
+    with albums_tab:
         show_albums(frame, media)
 
-    with tabs[3]:
+    with wrapped_tab:
+        render_wrapped(frame, media, tz_name)
+
+    with activity_tab:
         st.subheader("Listening activity")
         hourly = (
             frame.groupby("hour").size().reindex(range(24), fill_value=0)
@@ -638,12 +894,12 @@ def render_stats() -> None:
                 tz_name,
             )
 
-    with tabs[4]:
+    with recent_tab:
         st.subheader("Recent stream log")
         recent = frame.sort_values("played_dt", ascending=False).head(recent_rows).copy()
         render_stream_log(recent, media, file_name="spotify_streams.csv")
 
-    with tabs[5]:
+    with info_tab:
         st.subheader("Data info")
         st.write(f"**Database:** `{db_path}`")
         st.write(

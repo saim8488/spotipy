@@ -283,9 +283,14 @@ The dashboard provides:
   All time. Every range applies to all analytics; data also refreshes automatically every minute.
 - Source filter (`api` / `extended_history`), timezone, DB path, and log size in a compact
   **More filters** expander below the date range
+- A **Wrapped** tab with share donuts for artists/tracks, monthly listening trends, stacked
+  artist timelines, new-vs-repeat discovery bars, a GitHub-style listening calendar,
+  longest sessions, number-one track each month, and highlight cards (top artist/track/album,
+  peak day, most active hour, longest session)
 - Listening clock: streams by hour, by weekday, and a day × hour heatmap; minutes per day
   with a **clickable day drill-down** — click a point to see that day's totals, hourly graph,
-  top tracks/artists/albums, full stream log, and a CSV download
+  artist/track share donuts, a cumulative-minute timeline, top tracks/artists/albums,
+  full stream log, and a CSV download
 - Recent stream log with album covers and artist photos, plus CSV download
 - Artwork is cached locally in the `media` table from API responses; `fetch_artwork.py`
   backfills older/imported rows with a few extra read-only API calls

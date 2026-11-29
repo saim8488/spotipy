@@ -8,6 +8,8 @@ import os
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
+
+import pandas as pd
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +17,15 @@ import import_extended_history as importer
 import poll_recent
 import remove_hacked_history as cleanup
 import setup_auth
+from spotify_history.analytics import (
+    calendar_heatmap,
+    discovery_split,
+    listening_sessions,
+    monthly_summary,
+    share_table,
+    top_artist_months,
+    top_song_each_month,
+)
 from spotify_history.config import ConfigError
 from spotify_history.db import (
     connect,
@@ -296,6 +307,69 @@ class PollExtractionTests(unittest.TestCase):
         self.assertEqual(row[3], "Artist")
         self.assertEqual(row[5], 200000)
         self.assertEqual(row[6], "api")
+
+
+class AnalyticsTests(unittest.TestCase):
+    def sample_frame(self) -> pd.DataFrame:
+        rows = [
+            ("2024-01-01T10:00:00Z", "spotify:track:1", "One", "Artist A", "Album A", 120_000),
+            ("2024-01-01T10:10:00Z", "spotify:track:1", "One", "Artist A", "Album A", 180_000),
+            ("2024-01-01T11:00:00Z", "spotify:track:1", "One", "Artist A", "Album A", 120_000),
+            ("2024-01-02T10:00:00Z", "spotify:track:2", "Two", "Artist B", "Album B", 60_000),
+            ("2024-02-01T10:00:00Z", "spotify:track:3", "Three", "Artist C", "Album C", 240_000),
+        ]
+        frame = pd.DataFrame(
+            rows,
+            columns=[
+                "played_at", "track_uri", "track_name", "artist_name", "album_name",
+                "ms_played",
+            ],
+        )
+        frame["played_dt"] = pd.to_datetime(frame["played_at"], utc=True)
+        frame["local_dt"] = frame["played_dt"]
+        frame["_minutes"] = frame["ms_played"] / 60_000
+        return frame
+
+    def test_share_table_adds_other_slice(self) -> None:
+        table = share_table(self.sample_frame(), "artist_name", limit=1)
+        self.assertEqual(list(table["artist_name"]), ["Artist A", "Other"])
+        self.assertEqual(list(table["Share %"]), [58.3, 41.7])
+
+    def test_monthly_summary(self) -> None:
+        monthly = monthly_summary(self.sample_frame())
+        self.assertEqual(list(monthly["Minutes"]), [8.0, 4.0])
+        self.assertEqual(list(monthly["Streams"]), [4, 1])
+
+    def test_top_artist_months_uses_minutes_column(self) -> None:
+        months = top_artist_months(self.sample_frame(), limit=1)
+        self.assertEqual(list(months.columns), ["Month", "Artist", "Minutes"])
+        self.assertEqual(list(months["Artist"]), ["Artist A"])
+        self.assertEqual(list(months["Minutes"]), [7.0])
+
+    def test_calendar_heatmap(self) -> None:
+        calendar = calendar_heatmap(self.sample_frame())
+        self.assertEqual(
+            set(calendar.columns), {"Week", "Day", "Minutes"}
+        )
+        self.assertEqual(
+            calendar["Minutes"].sum(), 12.0
+        )
+
+    def test_sessions_respect_gap(self) -> None:
+        sessions = listening_sessions(self.sample_frame(), gap_minutes=30)
+        self.assertEqual(len(sessions), 4)
+        self.assertAlmostEqual(sessions.iloc[0]["Minutes"], 5.0)
+
+    def test_discovery_split_marks_first_plays(self) -> None:
+        split = discovery_split(self.sample_frame())
+        january = split[split["Month"] == pd.Timestamp("2024-01-01")]
+        counts = dict(zip(january["Kind"], january["Streams"]))
+        self.assertEqual(counts, {"New track": 2, "Repeat play": 2})
+
+    def test_top_song_each_month(self) -> None:
+        table = top_song_each_month(self.sample_frame())
+        self.assertEqual(list(table["Month"]), [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-02-01")])
+        self.assertEqual(list(table["Track"]), ["One", "Three"])
 
 
 class DateRangeTests(unittest.TestCase):
