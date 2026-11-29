@@ -164,6 +164,205 @@ def top_song_each_month(frame: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _library_key(frame: pd.DataFrame, kind: str) -> pd.Series:
+    """Stable grouping key for the full-history library tables."""
+    if kind == "artist":
+        return frame["artist_name"].fillna("Unknown artist").astype(str)
+    if kind == "album":
+        artist = frame["artist_name"].fillna("Unknown artist").astype(str)
+        album = frame["album_name"].fillna("Unknown album").astype(str)
+        return artist + " — " + album
+    uri = frame["track_uri"].fillna("").astype(str)
+    fallback = (
+        frame["track_name"].fillna("Unknown track").astype(str)
+        + " — "
+        + frame["artist_name"].fillna("Unknown artist").astype(str)
+    )
+    return uri.where(uri.ne(""), fallback)
+
+
+def _stamp(value: object) -> str:
+    """Sortable local timestamp string for library tables."""
+    if pd.isna(value):
+        return ""
+    stamp = pd.Timestamp(value)
+    try:
+        return stamp.tz_localize(None).strftime("%Y-%m-%d %H:%M")
+    except TypeError:
+        return stamp.strftime("%Y-%m-%d %H:%M")
+
+
+def _finish_library(table: pd.DataFrame, total_minutes: float) -> pd.DataFrame:
+    """Add shares/ranks and format discovery dates for display."""
+    if table.empty:
+        return table
+    first = table["_first"]
+    last = table["_last"]
+    table["Share %"] = (
+        table["Minutes"] / total_minutes * 100 if total_minutes > 0 else 0.0
+    ).round(1)
+    table["Avg play"] = (table["Minutes"] / table["Plays"].replace(0, float("nan"))).round(2)
+    table["Play rank"] = table["Plays"].rank(method="dense", ascending=False).astype("Int64")
+    table["Minute rank"] = table["Minutes"].rank(method="dense", ascending=False).astype("Int64")
+    table["Discovery rank"] = first.rank(
+        method="dense", ascending=True, na_option="bottom"
+    ).astype("Int64")
+    table["First heard"] = first.map(_stamp)
+    table["Last heard"] = last.map(_stamp)
+    return table.drop(columns=["_first", "_last"])
+
+
+def track_library(frame: pd.DataFrame, *, full_play_ms: int = 30_000) -> pd.DataFrame:
+    """Every track in the range with plays, time, discovery dates and ranks."""
+    columns = [
+        "Track", "Artist", "Album", "Plays", "Minutes", "Share %", "Avg play",
+        "Full plays", "Quick skips", "Days heard", "Months heard",
+        "First heard", "Last heard", "Play rank", "Minute rank", "Discovery rank",
+    ]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+
+    work = frame.copy()
+    work["_key"] = _library_key(work, "track")
+    work["_day"] = _day_series(work).dt.strftime("%Y-%m-%d")
+    work["_month"] = _month_column(work)
+    work["_full"] = pd.to_numeric(work["ms_played"], errors="coerce").fillna(0) >= full_play_ms
+
+    table = (
+        work.groupby("_key", dropna=False)
+        .agg(
+            Track=("track_name", "first"),
+            Artist=("artist_name", "first"),
+            Album=("album_name", "first"),
+            Plays=("track_uri", "size"),
+            Minutes=("_minutes", "sum"),
+            **{"Full plays": ("_full", "sum")},
+            **{"Days heard": ("_day", "nunique")},
+            **{"Months heard": ("_month", "nunique")},
+            _first=("local_dt", "min"),
+            _last=("local_dt", "max"),
+        )
+        .reset_index(drop=True)
+    )
+    table["Quick skips"] = table["Plays"] - table["Full plays"]
+    total = float(work["_minutes"].sum())
+    table = _finish_library(table, total)
+    table["Minutes"] = table["Minutes"].round(1)
+    return table.sort_values("First heard").reset_index(drop=True)[columns]
+
+
+def artist_library(
+    frame: pd.DataFrame, genres: dict[str, list[str]] | None = None
+) -> pd.DataFrame:
+    """Every artist in the range with library metrics and cached genres."""
+    columns = [
+        "Artist", "Genres", "Top track", "Top album", "Tracks", "Albums",
+        "Plays", "Minutes", "Share %", "Avg play", "Days heard", "Months heard",
+        "First heard", "Last heard", "Play rank", "Minute rank", "Discovery rank",
+    ]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+
+    work = frame.copy()
+    work["_key"] = _library_key(work, "artist")
+    work["_day"] = _day_series(work).dt.strftime("%Y-%m-%d")
+    work["_month"] = _month_column(work)
+
+    table = (
+        work.groupby("_key", dropna=False)
+        .agg(
+            Artist=("artist_name", "first"),
+            Tracks=("track_uri", "nunique"),
+            Albums=("album_name", "nunique"),
+            Plays=("track_uri", "size"),
+            Minutes=("_minutes", "sum"),
+            **{"Days heard": ("_day", "nunique")},
+            **{"Months heard": ("_month", "nunique")},
+            _first=("local_dt", "min"),
+            _last=("local_dt", "max"),
+        )
+        .reset_index()
+    )
+
+    def best(column: str, label: str) -> pd.Series:
+        totals = (
+            work.groupby(["_key", column], dropna=True)["_minutes"]
+            .sum()
+            .reset_index(name="Minutes")
+        )
+        if totals.empty:
+            return pd.Series(dtype=object)
+        winner = totals.loc[totals.groupby("_key")["Minutes"].idxmax()]
+        return winner.set_index("_key")[column].rename(label)
+
+    table = table.join(best("track_name", "Top track"), on="_key")
+    table = table.join(best("album_name", "Top album"), on="_key")
+
+    lookup = normalize_genre_map(genres or {})
+    table["Genres"] = table["Artist"].map(
+        lambda name: ", ".join(sorted(lookup.get(str(name).casefold(), []), key=str.casefold))
+        or "Unknown"
+    )
+    table = _finish_library(table, float(work["_minutes"].sum()))
+    table["Minutes"] = table["Minutes"].round(1)
+    return table.sort_values("First heard").reset_index(drop=True)[columns]
+
+
+def album_library(frame: pd.DataFrame) -> pd.DataFrame:
+    """Every artist + album in the range, with whole-album listening metrics."""
+    columns = [
+        "Album", "Artist", "Tracks", "Plays", "Minutes", "Share %", "Avg play",
+        "Top song", "Top song %", "Days heard", "Months heard",
+        "First heard", "Last heard", "Play rank", "Minute rank", "Discovery rank",
+    ]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+
+    work = frame.copy()
+    work["_key"] = _library_key(work, "album")
+    work["_day"] = _day_series(work).dt.strftime("%Y-%m-%d")
+    work["_month"] = _month_column(work)
+
+    table = (
+        work.groupby("_key", dropna=False)
+        .agg(
+            Album=("album_name", "first"),
+            Artist=("artist_name", "first"),
+            Tracks=("track_uri", "nunique"),
+            Plays=("track_uri", "size"),
+            Minutes=("_minutes", "sum"),
+            **{"Days heard": ("_day", "nunique")},
+            **{"Months heard": ("_month", "nunique")},
+            _first=("local_dt", "min"),
+            _last=("local_dt", "max"),
+        )
+        .reset_index()
+    )
+
+    song_totals = (
+        work.groupby(["_key", "track_name"], dropna=True)["_minutes"]
+        .sum()
+        .reset_index(name="Minutes")
+    )
+    if song_totals.empty:
+        table["Top song"] = ""
+        table["Top song %"] = 0.0
+    else:
+        winners = song_totals.loc[song_totals.groupby("_key")["Minutes"].idxmax()]
+        table["Top song"] = table["_key"].map(winners.set_index("_key")["track_name"])
+        album_minutes = table.set_index("_key")["Minutes"]
+        shares = winners.set_index("_key")["Minutes"] / album_minutes.reindex(
+            winners.set_index("_key").index
+        ).replace(0, float("nan"))
+        table["Top song %"] = (
+            table["_key"].map(shares.fillna(0)) * 100
+        ).round(1)
+
+    table = _finish_library(table, float(work["_minutes"].sum()))
+    table["Minutes"] = table["Minutes"].round(1)
+    return table.sort_values("First heard").reset_index(drop=True)[columns]
+
+
 def normalize_genre_map(genres: dict[str, list[str]]) -> dict[str, list[str]]:
     """Case-insensitive copy of an artist → genres map."""
     result: dict[str, list[str]] = {}
