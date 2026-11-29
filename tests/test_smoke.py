@@ -30,6 +30,8 @@ from spotify_history.analytics import (
     genre_rows,
     genre_share_table,
     genre_summary,
+    library_search_mask,
+    library_suggestions,
     listening_dna,
     listening_sessions,
     monthly_summary,
@@ -386,6 +388,16 @@ class AnalyticsTests(unittest.TestCase):
         table = top_song_each_month(self.sample_frame())
         self.assertEqual(list(table["Month"]), [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-02-01")])
         self.assertEqual(list(table["Track"]), ["One", "Three"])
+
+    def test_library_search_is_case_insensitive(self) -> None:
+        tracks = track_library(self.sample_frame())
+        columns = ["Track", "Artist", "Album"]
+        mask = library_search_mask(tracks, columns, "arTiSt a")
+        self.assertEqual(list(tracks.loc[mask, "Track"]), ["One"])
+        suggestions = library_suggestions(tracks, columns, "one")
+        self.assertEqual(suggestions[0], "One")
+        self.assertEqual(library_suggestions(tracks, columns, "arTiSt a")[0], "Artist A")
+        self.assertEqual(library_suggestions(tracks, columns, ""), [])
 
     def test_library_tables(self) -> None:
         frame = self.sample_frame()
