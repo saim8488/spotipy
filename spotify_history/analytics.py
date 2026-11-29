@@ -363,6 +363,43 @@ def album_library(frame: pd.DataFrame) -> pd.DataFrame:
     return table.sort_values("First heard").reset_index(drop=True)[columns]
 
 
+def library_search_mask(
+    table: pd.DataFrame, columns: list[str], term: str
+) -> pd.Series:
+    """Case-insensitive search mask for a library table."""
+    needle = str(term).strip().casefold()
+    if not needle or table.empty or not columns:
+        return pd.Series(True, index=table.index)
+    return (
+        table[columns]
+        .astype(str)
+        .apply(
+            lambda column: column.str.casefold().str.contains(needle, regex=False)
+        )
+        .any(axis=1)
+    )
+
+
+def library_suggestions(
+    table: pd.DataFrame, columns: list[str], term: str, *, limit: int = 12
+) -> list[str]:
+    """Unique matching names, ranked by exact/prefix match then shortness."""
+    needle = str(term).strip().casefold()
+    if not needle or table.empty or not columns:
+        return []
+    matched = table.loc[library_search_mask(table, columns, term)]
+    candidates: dict[str, tuple[tuple[int, int, int, str], str]] = {}
+    for priority, column in enumerate(columns):
+        for value in matched[column].dropna().astype(str):
+            key = value.casefold()
+            if not key or key in candidates:
+                continue
+            exact = 0 if key == needle else 1 if key.startswith(needle) else 2
+            candidates[key] = ((exact, len(value), priority, key), value)
+    ranked = sorted(candidates.values(), key=lambda item: item[0])
+    return [value for _, value in ranked[:limit]]
+
+
 def normalize_genre_map(genres: dict[str, list[str]]) -> dict[str, list[str]]:
     """Case-insensitive copy of an artist → genres map."""
     result: dict[str, list[str]] = {}
