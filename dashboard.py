@@ -285,6 +285,129 @@ def show_rankings(
             st.altair_chart(bar_chart(table, key, value), width="stretch")
 
 
+def normalize_selected_day(value: object) -> str | None:
+    """Accept Vega-Lite date strings or epoch seconds/milliseconds."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.lstrip("-").isdigit():
+        number = int(text)
+        if abs(number) > 10_000_000_000:
+            number //= 1000
+        try:
+            return datetime.fromtimestamp(number, tz=timezone.utc).strftime("%Y-%m-%d")
+        except (OverflowError, OSError, ValueError):
+            return None
+    return text[:10]
+
+
+def render_stream_log(
+    stream_frame: pd.DataFrame,
+    media: dict[tuple[str, str], str],
+    *,
+    file_name: str,
+) -> None:
+    """Render a sortable stream table with artwork plus a CSV download."""
+    view = stream_frame.copy()
+    view["Played at"] = view["local_dt"].dt.strftime("%Y-%m-%d %H:%M")
+    view["Minutes"] = view["_minutes"].round(2)
+    view["Cover"] = view["album_name"].map(
+        lambda album: media.get(("album", album)) if isinstance(album, str) else None
+    )
+    view["Artist photo"] = view["artist_name"].map(
+        lambda artist: media.get(("artist", artist)) if isinstance(artist, str) else None
+    )
+    view = view[
+        ["Cover", "Artist photo", "Played at", "track_name", "artist_name",
+         "album_name", "Minutes", "source"]
+    ].rename(
+        columns={
+            "track_name": "Track",
+            "artist_name": "Artist",
+            "album_name": "Album",
+            "source": "Source",
+        }
+    )
+    st.dataframe(
+        view,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Cover": st.column_config.ImageColumn("Cover", width="small"),
+            "Artist photo": st.column_config.ImageColumn("Artist", width="small"),
+            "Minutes": st.column_config.NumberColumn("Minutes", format="%.2f"),
+        },
+    )
+    st.download_button(
+        "Download visible rows as CSV",
+        data=view.drop(columns=["Cover", "Artist photo"]).to_csv(index=False).encode("utf-8"),
+        file_name=file_name,
+        mime="text/csv",
+    )
+
+
+def render_day_detail(
+    day_frame: pd.DataFrame,
+    day_label: str,
+    media: dict[tuple[str, str], str],
+    tz_name: str,
+) -> None:
+    """Show everything that happened on one clicked day."""
+    st.subheader(f"Day detail — {day_label}")
+    if day_frame.empty:
+        st.caption("No streams on this day.")
+        return
+
+    minutes = float(day_frame["_minutes"].sum())
+    d1, d2, d3, d4 = st.columns(4)
+    d1.metric("Streams", f"{len(day_frame):,}")
+    d2.metric("Total time", f"{minutes:,.1f} min")
+    d3.metric("Unique tracks", f"{day_frame['track_uri'].nunique():,}")
+    d4.metric(
+        "First / last play",
+        f"{day_frame['local_dt'].min():%H:%M}–{day_frame['local_dt'].max():%H:%M}",
+    )
+    st.caption(f"Times are shown in {tz_name.strip() or 'UTC'}.")
+
+    st.caption("Streams by hour on this day")
+    hourly = (
+        day_frame.groupby("hour")
+        .agg(Streams=("track_name", "size"), Minutes=("_minutes", "sum"))
+        .reindex(range(24), fill_value=0)
+        .reset_index()
+    )
+    st.altair_chart(
+        alt.Chart(hourly)
+        .mark_bar(color="#1DB954")
+        .encode(
+            x=alt.X("hour:O", title="Hour"),
+            y=alt.Y("Streams:Q", title="Streams"),
+            tooltip=[
+                alt.Tooltip("hour:O", title="Hour"),
+                alt.Tooltip("Streams:Q"),
+                alt.Tooltip("Minutes:Q", format=",.1f"),
+            ],
+        )
+        .properties(height=200),
+        width="stretch",
+    )
+
+    st.divider()
+    show_rankings(day_frame, "track_name", "tracks that day", media, limit=10)
+    show_rankings(day_frame, "artist_name", "artists that day", media, limit=10)
+    show_rankings(day_frame, "album_name", "albums that day", media, limit=10)
+
+    st.divider()
+    st.subheader("Full history for this day")
+    render_stream_log(
+        day_frame.sort_values("played_dt", ascending=False),
+        media,
+        file_name=f"spotify_streams_{day_label}.csv",
+    )
+
+
 st.title("🎧 Spotify listening history")
 st.caption("Local stats from your SQLite database — no account, no upload, no subscription.")
 
@@ -347,6 +470,7 @@ def render_stats() -> None:
     frame = df.copy()
     frame["played_dt"] = pd.to_datetime(frame["played_at"], utc=True, errors="coerce")
     frame["local_dt"] = frame["played_dt"].dt.tz_convert(tz)
+    frame["day_date"] = frame["local_dt"].dt.strftime("%Y-%m-%d")
     frame["hour"] = frame["local_dt"].dt.hour
     frame["day"] = pd.Categorical(
         frame["local_dt"].dt.day_name(), categories=DAY_ORDER, ordered=True
@@ -425,50 +549,56 @@ def render_stats() -> None:
         )
 
         by_day = (
-            frame.assign(day_date=frame["local_dt"].dt.date)
-            .groupby("day_date")["_minutes"].sum().reset_index(name="Minutes")
+            frame.groupby("day_date")["_minutes"].sum().reset_index(name="Minutes")
+            .sort_values("day_date")
         )
-        st.caption("Minutes listened per day")
-        st.line_chart(by_day.set_index("day_date"), height=240)
+        st.caption("Minutes listened per day — click a point to inspect that day below")
+        day_pick = alt.selection_point(
+            name="day_pick", fields=["day_date"], on="click", empty=False
+        )
+        minutes_chart = (
+            alt.Chart(by_day)
+            .mark_line(point=True, color="#1DB954")
+            .encode(
+                x=alt.X("day_date:T", title="Day"),
+                y=alt.Y("Minutes:Q", title="Minutes"),
+                tooltip=[
+                    alt.Tooltip("day_date:T", title="Day"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                ],
+            )
+            .add_params(day_pick)
+            .properties(height=240)
+        )
+        day_event = st.altair_chart(
+            minutes_chart,
+            width="stretch",
+            on_select="rerun",
+            selection_mode="day_pick",
+        )
+        picked = (
+            day_event.selection.get("day_pick", [])
+            if hasattr(day_event, "selection")
+            else []
+        )
+        selected_day = None
+        for point in picked:
+            value = point.get("day_date") if hasattr(point, "get") else None
+            selected_day = normalize_selected_day(value)
+            if selected_day:
+                break
+        if selected_day:
+            render_day_detail(
+                frame[frame["day_date"] == selected_day],
+                selected_day,
+                media,
+                tz_name,
+            )
 
     with tabs[4]:
         st.subheader("Recent stream log")
         recent = frame.sort_values("played_dt", ascending=False).head(recent_rows).copy()
-        recent["Played at"] = recent["local_dt"].dt.strftime("%Y-%m-%d %H:%M")
-        recent["Minutes"] = recent["_minutes"].round(2)
-        recent["Cover"] = recent["album_name"].map(
-            lambda album: media.get(("album", album)) if isinstance(album, str) else None
-        )
-        recent["Artist photo"] = recent["artist_name"].map(
-            lambda artist: media.get(("artist", artist)) if isinstance(artist, str) else None
-        )
-        view = recent[
-            ["Cover", "Artist photo", "Played at", "track_name", "artist_name",
-             "album_name", "Minutes", "source"]
-        ].rename(
-            columns={
-                "track_name": "Track",
-                "artist_name": "Artist",
-                "album_name": "Album",
-                "source": "Source",
-            }
-        )
-        st.dataframe(
-            view,
-            hide_index=True,
-            width="stretch",
-            column_config={
-                "Cover": st.column_config.ImageColumn("Cover", width="small"),
-                "Artist photo": st.column_config.ImageColumn("Artist", width="small"),
-                "Minutes": st.column_config.NumberColumn("Minutes", format="%.2f"),
-            },
-        )
-        st.download_button(
-            "Download visible rows as CSV",
-            data=view.drop(columns=["Cover", "Artist photo"]).to_csv(index=False).encode("utf-8"),
-            file_name="spotify_streams.csv",
-            mime="text/csv",
-        )
+        render_stream_log(recent, media, file_name="spotify_streams.csv")
 
     with tabs[5]:
         st.subheader("Data info")

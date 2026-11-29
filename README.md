@@ -269,6 +269,8 @@ The dashboard provides:
 - Source filter (`api` / `extended_history`), timezone, DB path, and log size in a compact
   **More filters** expander below the date range
 - Listening clock: streams by hour, by weekday, and a day × hour heatmap; minutes per day
+  with a **clickable day drill-down** — click a point to see that day's totals, hourly graph,
+  top tracks/artists/albums, full stream log, and a CSV download
 - Recent stream log with album covers and artist photos, plus CSV download
 - Artwork is cached locally in the `media` table from API responses; `fetch_artwork.py`
   backfills older/imported rows with a few extra read-only API calls
