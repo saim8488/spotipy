@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy and data handling — Listening Room</title>
+  <meta name="description" content="What Listening Room collects, where it is stored, how long it is kept, and how to delete it. This static site collects nothing.">
+  <meta name="theme-color" content="#080c0a">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark" aria-hidden="true">LR</span>
+        Listening Room
+      </a>
+      <nav aria-label="Main">
+        <a href="./index.html">Overview</a>
+        <a href="./get-your-data.html">Get your data</a>
+        <a href="./privacy.html" aria-current="page">Privacy</a>
+        <a class="nav-cta" href="https://github.com/saim8488/spotipy" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-head wrap">
+      <p class="breadcrumb"><a href="./index.html">Overview</a> / Privacy</p>
+      <h1>Privacy and data handling</h1>
+      <p class="lede">
+        Short version: this website collects nothing. If the hosted app launches, this page
+        describes exactly what it would store, where, for how long, and how to delete it.
+      </p>
+      <p class="updated">Last updated <time datetime="2026-12-01">1 December 2026</time></p>
+    </section>
+
+    <section class="wrap">
+      <div class="callout">
+        <h3>This site right now</h3>
+        <p>
+          The page you are reading is static HTML. No cookies, no analytics, no tracking
+          pixels, no third-party scripts, no fonts loaded from someone else's server. The
+          only network request is for the page itself.
+        </p>
+      </div>
+
+      <div class="callout warn" style="margin-top:1rem">
+        <h3>Status of the hosted app</h3>
+        <p>
+          The hosted, multi-user version is <strong>not live</strong>. The table below is the
+          design it will follow, published in advance so you can decide whether it is worth
+          using. The local version described in the README sends nothing anywhere except
+          Spotify's own API.
+        </p>
+      </div>
+    </section>
+
+    <section class="wrap prose">
+      <h2>What the hosted app would collect</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Data</th>
+              <th scope="col">Why</th>
+              <th scope="col">Where</th>
+              <th scope="col">Kept</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Spotify user ID, display name, avatar URL</td>
+              <td>Identify your account and show who is signed in</td>
+              <td>Postgres database (Supabase)</td>
+              <td>Until you delete your account</td>
+            </tr>
+            <tr>
+              <td>Encrypted Spotify refresh token</td>
+              <td>Fetch your recently played tracks without asking you to log in every time</td>
+              <td>Postgres, encrypted with a key held only in the server environment</td>
+              <td>Replaced when you re-authorise; deleted when you disconnect</td>
+            </tr>
+            <tr>
+              <td>Play rows: timestamp, track, artist, album, track URI, milliseconds played, source</td>
+              <td>Build your dashboard and rankings</td>
+              <td>Postgres database (Supabase)</td>
+              <td>Until you delete them</td>
+            </tr>
+            <tr>
+              <td>The streaming-history ZIP you upload</td>
+              <td>Import your past listening</td>
+              <td>Server memory or temporary disk during import</td>
+              <td>Deleted as soon as the import finishes</td>
+            </tr>
+            <tr>
+              <td>Session cookie</td>
+              <td>Keep you signed in</td>
+              <td>Your own browser, signed and HttpOnly</td>
+              <td>Until logout or expiry</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small muted">
+        No IP addresses, device identifiers, or country fields from your export are stored.
+        They are parsed and discarded with the rest of the row.
+      </p>
+
+      <h2>What it would never do</h2>
+      <ul>
+        <li>Sell, rent, or share your listening data with advertisers or data brokers.</li>
+        <li>Show ads or use your data to target you anywhere else.</li>
+        <li>Train machine-learning models on your history.</li>
+        <li>Send marketing email. There is no mailing list.</li>
+        <li>Read your playlists, followers, or messages beyond the permissions you approve.</li>
+        <li>Store your Spotify password. Login happens on Spotify's own page; the app never sees it.</li>
+      </ul>
+
+      <h2>Spotify permissions it would ask for</h2>
+      <p>
+        OAuth scopes are all-or-nothing: you approve them once on Spotify's consent screen and
+        can revoke access at any time at
+        <a href="https://www.spotify.com/account/apps/" rel="noopener">spotify.com/account/apps</a>.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Scope</th>
+              <th scope="col">What it allows</th>
+              <th scope="col">Needed for</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>user-read-recently-played</code></td>
+              <td>Read your last 50 plays</td>
+              <td>Keeping new listening up to date</td>
+            </tr>
+            <tr>
+              <td><code>user-top-read</code></td>
+              <td>Read your top tracks and artists</td>
+              <td>Top charts and comparisons</td>
+            </tr>
+            <tr>
+              <td><code>user-library-read</code></td>
+              <td>Read tracks saved in Liked Songs, including the added date</td>
+              <td>Optional &ldquo;first liked&rdquo; column</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small muted">
+        No scope can play music, change your library, follow or unfollow anyone, or read your
+        password.
+      </p>
+
+      <h2>Where the data would live</h2>
+      <p>
+        Not on your device, and not on the maintainer's laptop. The hosted app needs a server
+        that stays awake and a database that persists, so data would sit with two infrastructure
+        providers, each acting as a processor:
+      </p>
+      <ul>
+        <li><strong>Application hosting</strong> &mdash; Render or Fly.io, running the Python app and handling OAuth.</li>
+        <li><strong>Database</strong> &mdash; Supabase Postgres, in a region chosen at setup.</li>
+        <li><strong>This website</strong> &mdash; GitHub Pages, which serves static files only.</li>
+      </ul>
+      <p class="small muted">
+        Those providers have their own privacy policies and security practices. A self-hosted
+        copy of the project, by contrast, keeps everything on whichever machine runs it.
+      </p>
+
+      <h2>Security measures</h2>
+      <ul>
+        <li>All traffic over HTTPS; no plaintext HTTP endpoint for authentication.</li>
+        <li>Refresh tokens encrypted at rest with a key that is not stored in the database or the repository.</li>
+        <li>Tokens never sent to the browser or embedded in page source.</li>
+        <li>Session cookies marked <code>HttpOnly</code>, <code>Secure</code>, and <code>SameSite=Lax</code>.</li>
+        <li>Database access restricted to the app's own credentials, with no public write access.</li>
+        <li>No tokens or history in application logs.</li>
+      </ul>
+      <p>
+        Honest caveat: this is a small personal project, not a company with a security team.
+        It aims to follow good practice, but it cannot promise the guarantees of a commercial
+        service.
+      </p>
+
+      <h2>Your rights</h2>
+      <p>
+        If you are in the UK or EU, data protection law gives you the right to access, correct,
+        export, restrict, or delete your data, and to object to processing. The app is designed
+        around consent: you choose to connect an account and upload a file, and you can withdraw
+        both.
+      </p>
+      <ul>
+        <li><strong>Access and export</strong> &mdash; every table can be downloaded as CSV.</li>
+        <li><strong>Deletion</strong> &mdash; a &ldquo;delete my data&rdquo; button would remove your account, tokens, and plays.</li>
+        <li><strong>Correction</strong> &mdash; imported rows can be removed and re-imported; Spotify remains the source of truth.</li>
+        <li><strong>Complaint</strong> &mdash; you can raise a concern with your national data protection authority.</li>
+      </ul>
+
+      <h2>Retention</h2>
+      <p>
+        Play rows and your account stay until you delete them. Uploaded archives are deleted
+        after import. Revoking the app on Spotify's site invalidates the refresh token
+        immediately, even if the stored copy has not been cleaned up yet. Hosting providers may
+        keep short-lived request logs for operational reasons; those are not used to build
+        profiles.
+      </p>
+
+      <h2>Children</h2>
+      <p>
+        The app is not directed at children. Spotify's own terms set a minimum age that varies
+        by country, and this project follows them.
+      </p>
+
+      <h2>Changes to this page</h2>
+      <p>
+        Material changes will be noted here with a new date. If the hosted app ever stores
+        something not listed above, this page will say so before it happens.
+      </p>
+
+      <h2>Contact</h2>
+      <p>
+        Questions or deletion requests go through the project's
+        <a href="https://github.com/saim8488/spotipy/issues" rel="noopener">GitHub issues</a>.
+        Please do not paste your export, tokens, or any personal listening data into a public
+        issue &mdash; a short request with no personal details is enough to start a private
+        conversation.
+      </p>
+
+      <p class="small muted" style="margin-top:2rem">
+        Listening Room is an independent project and is not affiliated with, endorsed by, or
+        sponsored by Spotify AB.
+      </p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <a class="brand" href="./index.html" style="margin-bottom:.6rem">
+            <span class="brand-mark" aria-hidden="true">LR</span>
+            Listening Room
+          </a>
+          <p class="small" style="margin-bottom:0">
+            A personal, open-source project for understanding your own listening.
+            Built with Python, Streamlit, and SQLite or Postgres.
+          </p>
+        </div>
+        <nav aria-label="Footer">
+          <ul class="footer-links">
+            <li><a href="./index.html">Overview</a></li>
+            <li><a href="./get-your-data.html">Get your data</a></li>
+            <li><a href="./privacy.html">Privacy</a></li>
+            <li><a href="https://github.com/saim8488/spotipy" rel="noopener">Source</a></li>
+            <li><a href="https://github.com/saim8488/spotipy/issues" rel="noopener">Issues</a></li>
+          </ul>
+        </nav>
+      </div>
+      <p class="footer-note">
+        &copy; <span data-year>2026</span> Listening Room. Not affiliated with Spotify.
+        Spotify is a trademark of Spotify AB. This site sets no cookies and runs no
+        analytics.
+      </p>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
