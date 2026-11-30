@@ -359,6 +359,39 @@ For manual genre overrides, copy `artist_genres.example.json` to `data/artist_ge
 edit it (a JSON object of `"Artist": ["genre", ...]`). Cached Spotify results win over manual
 overrides; empty Spotify results never erase a manual entry.
 
+## Static site (GitHub Pages)
+
+`docs/` holds the public site: the project overview, a walkthrough for requesting the
+Spotify extended export, and the privacy notes. It is plain HTML, CSS, and a few lines of
+JavaScript — no build step, no framework, no external fonts or trackers. `.nojekyll` stops
+GitHub from running Jekyll, and every link is relative so the site works under the
+project subpath `https://<user>.github.io/spotipy/`.
+
+Enable it once:
+
+1. Repository **Settings → Pages**.
+2. Under **Source**, choose **Deploy from a branch**.
+3. Set **Branch** to `main` and **Folder** to `/docs`, then **Save**.
+4. Wait a minute for the first deployment. The URL appears at the top of the Pages settings.
+
+No GitHub Actions workflow is involved, so the OAuth `workflow` scope is not needed.
+
+Preview locally:
+
+```bash
+python -m http.server 8000 --directory docs
+# then open http://localhost:8000
+```
+
+Notes:
+
+- The site is static on purpose. It cannot run Python, OAuth, uploads, or a database; those
+  belong to the planned hosted app, not GitHub Pages.
+- GitHub Pages on the free plan serves public repositories. Keep any real user data out of
+  `docs/` — it is published verbatim.
+- The three pages share the same header and footer markup, so update navigation links in all
+  of them together. Refresh the date on `docs/privacy.html` when its content changes.
+
 ## Troubleshooting
 
 - **"No usable Spotify token"** — run `python setup_auth.py` on the machine that will run the scripts.
