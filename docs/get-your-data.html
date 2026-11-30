@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Get your Spotify data — Listening Room</title>
+  <meta name="description" content="How to request your Extended streaming history from Spotify, what the export contains, and how to keep it safe.">
+  <meta name="theme-color" content="#080c0a">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark" aria-hidden="true">LR</span>
+        Listening Room
+      </a>
+      <nav aria-label="Main">
+        <a href="./index.html">Overview</a>
+        <a href="./get-your-data.html" aria-current="page">Get your data</a>
+        <a href="./privacy.html">Privacy</a>
+        <a class="nav-cta" href="https://github.com/saim8488/spotipy" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-head wrap">
+      <p class="breadcrumb"><a href="./index.html">Overview</a> / Get your data</p>
+      <h1>Get your complete listening history</h1>
+      <p class="lede">
+        Spotify's Web API only returns your last 50 plays. Everything before that lives in
+        a data export you have to request yourself. This is exactly how to get it.
+      </p>
+      <p class="fineprint">
+        About 5 minutes to request &middot; usually a few days to arrive, up to 30 &middot; free
+      </p>
+    </section>
+
+    <section class="wrap">
+      <div class="callout">
+        <h3>You need the <em>extended</em> export, not the basic one</h3>
+        <p>
+          Spotify offers two downloads. The basic <strong>Account data</strong> package
+          contains your profile, playlists, and searches — but not your listening history.
+          Only <strong>Extended streaming history</strong> contains every play.
+        </p>
+      </div>
+
+      <h2 style="margin-top:2.4rem">Step by step</h2>
+      <ol class="steps">
+        <li>
+          <h3>Open your Spotify privacy settings</h3>
+          <p>
+            Go to
+            <a href="https://www.spotify.com/account/privacy/" rel="noopener">spotify.com/account/privacy</a>
+            and sign in if asked. You can also reach it from
+            <em>Account &rarr; Security and privacy</em>.
+          </p>
+        </li>
+        <li>
+          <h3>Find &ldquo;Download your data&rdquo;</h3>
+          <p>
+            You will see two options side by side: <strong>Account data</strong> and
+            <strong>Extended streaming history</strong>. Leave the first one alone.
+          </p>
+        </li>
+        <li>
+          <h3>Request the extended streaming history</h3>
+          <p>
+            Click <strong>Request</strong> next to <em>Extended streaming history</em> and
+            confirm. Spotify may send a verification email first; click the link in it.
+          </p>
+        </li>
+        <li>
+          <h3>Wait for the email</h3>
+          <p>
+            Spotify promises delivery within 30 days, and it is usually closer to 2&ndash;7.
+            Requesting again does not speed it up, so request once and forget about it.
+          </p>
+        </li>
+        <li>
+          <h3>Download the ZIP</h3>
+          <p>
+            When it is ready you get an email with a download link. That link is
+            time-limited &mdash; grab the file while it is fresh, or request a new export if
+            it expires.
+          </p>
+        </li>
+        <li>
+          <h3>Unzip it and check the contents</h3>
+          <p>
+            You should see files named like
+            <code>Streaming_History_Audio_2020-2023_1.json</code>, often inside a
+            <code>Spotify Account Data</code> folder. Each line in those files is one play.
+          </p>
+        </li>
+      </ol>
+
+      <div class="callout danger" style="margin-top:1.6rem">
+        <h3>This file is personal data</h3>
+        <p>
+          The export includes exact timestamps, device and platform details, country, and an
+          IP-address field. Do not post it publicly, email it around, or commit it to a Git
+          repository. The project's <code>.gitignore</code> already excludes <code>data/</code>
+          for exactly this reason.
+        </p>
+      </div>
+    </section>
+
+    <section class="wrap">
+      <h2>What the export contains</h2>
+      <p>
+        Each JSON row is one playback. The current importer stores these fields and ignores
+        the rest:
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Field</th>
+              <th scope="col">Meaning</th>
+              <th scope="col">Used for</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>ts</code></td>
+              <td>UTC timestamp of the play</td>
+              <td>Chronology, first and last heard, streaks, calendar heatmap</td>
+            </tr>
+            <tr>
+              <td><code>ms_played</code></td>
+              <td>Milliseconds actually listened</td>
+              <td>Minutes, hours, full plays vs quick skips</td>
+            </tr>
+            <tr>
+              <td><code>master_metadata_track_name</code></td>
+              <td>Track title</td>
+              <td>Track rankings and search</td>
+            </tr>
+            <tr>
+              <td><code>master_metadata_album_artist_name</code></td>
+              <td>Artist name</td>
+              <td>Artist rankings, genre mapping</td>
+            </tr>
+            <tr>
+              <td><code>master_metadata_album_album_name</code></td>
+              <td>Album title</td>
+              <td>Album rankings and whole-album scores</td>
+            </tr>
+            <tr>
+              <td><code>spotify_track_uri</code></td>
+              <td>Stable track identifier</td>
+              <td>Deduplication against API plays and earlier imports</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small muted">
+        Ignored on purpose: <code>ip_addr</code>, <code>platform</code>,
+        <code>conn_country</code>, <code>reason_start</code>, <code>reason_end</code>,
+        <code>shuffle</code>, <code>skipped</code>, <code>offline</code>, and
+        <code>incognito_mode</code>. Podcast episodes have no track URI and are skipped for
+        now.
+      </p>
+
+      <div class="split" style="margin-top:1.6rem">
+        <div>
+          <h3>What is not in the export</h3>
+          <ul>
+            <li><strong>Like/save dates.</strong> The export does not record when you saved a track. The API can supply an added date for tracks still in Liked Songs, but removed ones are unrecoverable.</li>
+            <li><strong>Genres.</strong> Spotify does not include genre tags per play; they have to be fetched per artist later.</li>
+            <li><strong>Audio features.</strong> Tempo, key, energy, and danceability are no longer available to new apps.</li>
+            <li><strong>Anything after the export date.</strong> New plays come from polling or a later export.</li>
+          </ul>
+        </div>
+        <aside class="callout">
+          <h3>Good news</h3>
+          <p>
+            Unlike API rows, the export records the <em>real</em> time listened. That is why
+            imported history gives accurate minutes while freshly polled plays show the track
+            duration until a newer export replaces them.
+          </p>
+        </aside>
+      </div>
+    </section>
+
+    <section class="wrap">
+      <h2>What to do with the ZIP</h2>
+      <p><strong>Today</strong> &mdash; import it into the local dashboard.</p>
+      <div class="code-wrap">
+        <button class="copy-btn" data-copy="import-cmds" type="button">Copy</button>
+        <pre><code id="import-cmds">python import_extended_history.py "path/to/Spotify Account Data" --dry-run
+python import_extended_history.py "path/to/Spotify Account Data"</code></pre>
+      </div>
+      <p class="small muted">
+        The dry run prints how many rows it found without writing anything. On the real run,
+        rows that already exist are ignored, so importing the same export twice is safe.
+        Use <code>--min-date</code> if the export contains impossible dates from before your
+        account existed.
+      </p>
+
+      <p style="margin-top:1.6rem">
+        <strong>When the hosted app launches</strong> &mdash; you will upload the same ZIP in
+        the browser. The plan is:
+      </p>
+      <ul>
+        <li>Parse the archive in memory and write normalised rows under your account.</li>
+        <li>Delete the uploaded ZIP as soon as the import finishes.</li>
+        <li>Deduplicate against plays already collected, so re-uploading is harmless.</li>
+        <li>Let you delete everything, at any time, with one button.</li>
+      </ul>
+      <p class="small muted">
+        That behaviour is documented on the <a href="./privacy.html">privacy page</a> and is
+        not live yet.
+      </p>
+    </section>
+
+    <section class="wrap">
+      <h2>Questions</h2>
+      <details>
+        <summary>I requested &ldquo;Account data&rdquo; by mistake. Is that enough?</summary>
+        <p>
+          No. Account data contains profile details, playlists, and search history, but no
+          listening history. Request Extended streaming history as well.
+        </p>
+      </details>
+      <details>
+        <summary>How long will it really take?</summary>
+        <p>
+          Spotify says up to 30 days. In practice most exports arrive within a week. There is
+          no way to pay for faster delivery, and requesting repeatedly does not help.
+        </p>
+      </details>
+      <details>
+        <summary>Why only 50 recent plays from the API?</summary>
+        <p>
+          That is a hard limit of Spotify's recently-played endpoint. No amount of
+          authentication exposes more, which is why the export exists.
+        </p>
+      </details>
+      <details>
+        <summary>Can I get my liked songs with dates?</summary>
+        <p>
+          Partly. The Web API returns an added date for every track still in Liked Songs, so
+          the hosted version can show a real saved date for those. Tracks you removed from
+          Liked Songs cannot be recovered with a date.
+        </p>
+      </details>
+      <details>
+        <summary>Does it include podcasts?</summary>
+        <p>
+          The extended export includes podcast episodes, but this importer currently skips
+          them because they have no music track URI. Music only for now.
+        </p>
+      </details>
+      <details>
+        <summary>Do I have to upload the export at all?</summary>
+        <p>
+          No. You can link an account and only see plays collected from that point forward.
+          The upload is what unlocks the years before you started using the app.
+        </p>
+      </details>
+    </section>
+
+    <section class="wrap">
+      <div class="callout">
+        <h3>Ready?</h3>
+        <p>
+          Request the export now, then read
+          <a href="./privacy.html">how your data would be handled</a> while you wait.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <a class="brand" href="./index.html" style="margin-bottom:.6rem">
+            <span class="brand-mark" aria-hidden="true">LR</span>
+            Listening Room
+          </a>
+          <p class="small" style="margin-bottom:0">
+            A personal, open-source project for understanding your own listening.
+            Built with Python, Streamlit, and SQLite or Postgres.
+          </p>
+        </div>
+        <nav aria-label="Footer">
+          <ul class="footer-links">
+            <li><a href="./index.html">Overview</a></li>
+            <li><a href="./get-your-data.html">Get your data</a></li>
+            <li><a href="./privacy.html">Privacy</a></li>
+            <li><a href="https://github.com/saim8488/spotipy" rel="noopener">Source</a></li>
+            <li><a href="https://github.com/saim8488/spotipy/issues" rel="noopener">Issues</a></li>
+          </ul>
+        </nav>
+      </div>
+      <p class="footer-note">
+        &copy; <span data-year>2026</span> Listening Room. Not affiliated with Spotify.
+        Spotify is a trademark of Spotify AB. This site sets no cookies and runs no
+        analytics.
+      </p>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
