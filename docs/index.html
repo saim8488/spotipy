@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Listening Room — your complete Spotify history, sortable</title>
+  <meta name="description" content="An open-source listening-history tracker for Spotify. Link an account for recent plays, upload your extended export for the full archive, and sort every track, artist and album.">
+  <meta name="theme-color" content="#080c0a">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Listening Room">
+  <meta property="og:description" content="Your entire Spotify history, finally sortable.">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark" aria-hidden="true">LR</span>
+        Listening Room
+      </a>
+      <nav aria-label="Main">
+        <a href="./index.html" aria-current="page">Overview</a>
+        <a href="./get-your-data.html">Get your data</a>
+        <a href="./privacy.html">Privacy</a>
+        <a class="nav-cta" href="https://github.com/saim8488/spotipy" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap">
+      <p class="eyebrow">Phase 1 · static site · hosted app in progress</p>
+      <h1>Every song you've ever played, <span class="hl">actually sortable</span>.</h1>
+      <p class="lede">
+        Listening Room turns your Spotify data into a searchable archive: first and last
+        heard, play counts, minutes, albums, artists, genres, and discovery ranks.
+        Link an account for new plays, or upload your extended export for the entire
+        back catalogue.
+      </p>
+      <div class="actions">
+        <a class="btn primary" href="./get-your-data.html">How to get your data</a>
+        <a class="btn ghost" href="https://github.com/saim8488/spotipy" rel="noopener">
+          Run it locally
+        </a>
+      </div>
+      <p class="fineprint">
+        Free and open source. No ads, no tracking, no data selling. Not affiliated with Spotify.
+      </p>
+    </section>
+
+    <section class="wrap" id="what">
+      <h2>What it does</h2>
+      <p class="muted">Three moving parts, one archive.</p>
+      <div class="grid three">
+        <article class="card">
+          <div class="card-icon" aria-hidden="true">&#9835;</div>
+          <h3>Link your Spotify account</h3>
+          <p>
+            Authorise once and the app can keep pulling your recently played tracks, so
+            new plays land without manual exports.
+          </p>
+          <p class="small muted">Planned for the hosted version. Available locally today.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon" aria-hidden="true">&#8681;</div>
+          <h3>Upload your extended history</h3>
+          <p>
+            Spotify's API only exposes the last 50 plays. Request one extended export,
+            upload the ZIP, and the whole history is imported and deduplicated.
+          </p>
+          <a class="card-link" href="./get-your-data.html">Step-by-step guide &rarr;</a>
+        </article>
+        <article class="card">
+          <div class="card-icon" aria-hidden="true">&#9776;</div>
+          <h3>Explore and sort everything</h3>
+          <p>
+            Tracks, artists, and albums with plays, minutes, share of listening, active
+            days, first and last heard, and rank. Search, sort, and export CSV.
+          </p>
+          <a class="card-link" href="https://github.com/saim8488/spotipy#readme" rel="noopener">
+            See the dashboard &rarr;
+          </a>
+        </article>
+      </div>
+    </section>
+
+    <section class="wrap" id="how">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li>
+          <h3>Request your data</h3>
+          <p>
+            Ask Spotify for <strong>Extended streaming history</strong>. Requesting takes a
+            couple of minutes; delivery usually takes a few days but can take up to 30.
+          </p>
+        </li>
+        <li>
+          <h3>Link, upload, or both</h3>
+          <p>
+            Sign in with Spotify for live stats, and drop in the export ZIP to cover
+            everything that happened before you connected.
+          </p>
+        </li>
+        <li>
+          <h3>The import runs</h3>
+          <p>
+            Rows are parsed, normalised, and deduplicated against plays already recorded,
+            so overlapping exports and polling never double-count a listen.
+          </p>
+        </li>
+        <li>
+          <h3>Read your history</h3>
+          <p>
+            Sort by first heard, last heard, plays, minutes, or rank. Browse Wrapped-style
+            charts, genre splits, and download any table as CSV.
+          </p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="wrap" id="status">
+      <div class="split">
+        <div>
+          <h2>Where this is right now</h2>
+          <p>
+            Being upfront: this is a static site. It explains the project and prepares you
+            for the hosted app, but it cannot log you in yet.
+          </p>
+          <ul>
+            <li><strong>Phase 1 — this site.</strong> Landing page, export walkthrough, and privacy notes.</li>
+            <li><strong>Phase 2+ — the hosted app.</strong> Not live. Needs a Postgres database, Spotify OAuth, encrypted per-user tokens, and a server.</li>
+            <li><strong>Available today — the local dashboard.</strong> Clone the repo, authorise your own Spotify app, import your export, and everything runs on your machine.</li>
+          </ul>
+          <p class="small muted">
+            There is no waitlist and no account to create. When the hosted version exists,
+            this page will say so.
+          </p>
+        </div>
+        <aside class="callout warn">
+          <h3>The real bottleneck</h3>
+          <p>
+            A newly created Spotify app is limited to <strong>5 authenticated users</strong>
+            until Spotify grants extended quota. Each user must also be added to the app's
+            allowlist.
+          </p>
+          <p>
+            Friends-only is realistic. A public product needs Spotify's review, which is not
+            guaranteed for a hobby project.
+          </p>
+        </aside>
+      </div>
+    </section>
+
+    <section class="wrap" id="local">
+      <h2>Use it today, locally</h2>
+      <p>
+        The full dashboard already works. You need Python 3.10+, a free Spotify developer
+        app, and about ten minutes.
+      </p>
+      <div class="code-wrap">
+        <button class="copy-btn" data-copy="local-setup" type="button">Copy</button>
+        <pre><code id="local-setup">git clone https://github.com/saim8488/spotipy.git
+cd spotipy
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+python setup_auth.py
+python import_extended_history.py data
+streamlit run dashboard.py</code></pre>
+      </div>
+      <p class="small muted">
+        In your Spotify app settings, add
+        <code>http://127.0.0.1:8888/callback</code> as the redirect URI exactly — Spotify
+        rejects <code>localhost</code>. Full instructions are in the
+        <a href="https://github.com/saim8488/spotipy#readme" rel="noopener">README</a>.
+      </p>
+    </section>
+
+    <section class="wrap" id="limits">
+      <h2>Honest limits</h2>
+      <div class="grid two">
+        <article class="card">
+          <h3>Spotify has no full-history API</h3>
+          <p>
+            The Web API returns a rolling window of recent plays. Anything older has to come
+            from a data export you request yourself, and that can take days.
+          </p>
+        </article>
+        <article class="card">
+          <h3>Your export is sensitive</h3>
+          <p>
+            It includes timestamps, device and platform details, country, and IP-address
+            fields. Keep the ZIP private and never commit it to a public repository.
+          </p>
+        </article>
+        <article class="card">
+          <h3>Liked dates are only partial</h3>
+          <p>
+            The export has no like or save timestamps. The API exposes an added date for
+            tracks still in Liked Songs, but removed ones are gone.
+          </p>
+        </article>
+        <article class="card">
+          <h3>Free hosting is not always awake</h3>
+          <p>
+            Free tiers sleep when idle and lose local files on restart, which is why the
+            hosted version will need a real database rather than SQLite.
+          </p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <a class="brand" href="./index.html" style="margin-bottom:.6rem">
+            <span class="brand-mark" aria-hidden="true">LR</span>
+            Listening Room
+          </a>
+          <p class="small" style="margin-bottom:0">
+            A personal, open-source project for understanding your own listening.
+            Built with Python, Streamlit, and SQLite or Postgres.
+          </p>
+        </div>
+        <nav aria-label="Footer">
+          <ul class="footer-links">
+            <li><a href="./index.html">Overview</a></li>
+            <li><a href="./get-your-data.html">Get your data</a></li>
+            <li><a href="./privacy.html">Privacy</a></li>
+            <li><a href="https://github.com/saim8488/spotipy" rel="noopener">Source</a></li>
+            <li><a href="https://github.com/saim8488/spotipy/issues" rel="noopener">Issues</a></li>
+          </ul>
+        </nav>
+      </div>
+      <p class="footer-note">
+        &copy; <span data-year>2026</span> Listening Room. Not affiliated with Spotify.
+        Spotify is a trademark of Spotify AB. This site sets no cookies and runs no
+        analytics.
+      </p>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
