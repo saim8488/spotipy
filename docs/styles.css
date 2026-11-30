@@ -109,6 +109,12 @@ code {
   border: 1px solid rgba(61, 220, 132, 0.16);
   border-radius: 6px;
   padding: 0.1em 0.35em;
+  overflow-wrap: anywhere;
+}
+
+pre code {
+  overflow-wrap: normal;
+  white-space: pre;
 }
 
 ::selection {
@@ -530,9 +536,16 @@ pre code {
   border-left-color: var(--danger);
 }
 
+.callout h2,
 .callout h3,
 .callout strong {
   color: var(--text);
+}
+
+.callout-title {
+  font-size: 1.05rem;
+  letter-spacing: -0.01em;
+  margin-bottom: 0.4rem;
 }
 
 .callout p:last-child {
