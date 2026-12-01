@@ -63,6 +63,10 @@ No paid API plan, no cloud database, no hardcoded secrets.
 
 That's it. The code in this repo handles the rest. Everything below is detail and troubleshooting.
 
+> **Want a hosted, friends-only version?** See [`HOSTED.md`](HOSTED.md) for the
+> free Render + Supabase setup, per-user Spotify login, ZIP uploads, and the
+> 5-account Development Mode limit. The local dashboard above stays unchanged.
+
 ---
 
 ## 1. Spotify Developer Dashboard (free)
