@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from poll_recent import extract_row
 
-from .crypto import TokenCipher
+from .crypto import TokenCipher, TokenDecryptionError
 from .models import SpotifyAccount
 from .oauth import HTTPClient, OAuthError, Tokens, refresh_tokens
 from .repository import load_refresh_token, save_refresh_token, upsert_streams
@@ -116,7 +116,13 @@ def sync_recent_plays(
     """
     current = time.time() if now is None else now
     account = session.get(SpotifyAccount, user_id)
-    refresh_token = load_refresh_token(session, user_id, cipher)
+    try:
+        refresh_token = load_refresh_token(session, user_id, cipher)
+    except TokenDecryptionError:
+        return SyncResult(
+            status="reconnect",
+            error="The stored Spotify token could not be read. Link Spotify again.",
+        )
     if not refresh_token:
         return SyncResult(status="reconnect", error="Spotify is not linked.")
 
