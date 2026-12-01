@@ -35,11 +35,11 @@ needed for the schema.
 2. Name it anything (for example `friends-listening`).
 3. Add the redirect URI for the URL you will deploy to:
    ```
-   https://<your-service>.onrender.com/callback
+   https://<your-service>.onrender.com
    ```
    Add the local one too if you want to test locally:
    ```
-   http://127.0.0.1:8501/callback
+   http://127.0.0.1:8501
    ```
 4. Copy the **Client ID** and **Client secret**.
 5. Under the app's **User Management** (or **Users and access**), add the Spotify
@@ -47,7 +47,9 @@ needed for the schema.
    plus **4 additional users**; extra accounts get an error at login.
 
 The redirect URI must match `SPOTIFY_REDIRECT_URI` exactly, including `https` and
-the `/callback` path. `localhost` is not accepted by Spotify; use `127.0.0.1` for
+any trailing slash. Use the **app root**, not a `/callback` path: Streamlit loads
+its runtime from `_stcore/` relative to the page, so a subpath such as `/callback`
+returns a blank page. `localhost` is not accepted by Spotify; use `127.0.0.1` for
 local tests.
 
 > **Quota rules to plan around:** the app owner needs active Premium, and each
@@ -99,7 +101,7 @@ environment variables on a host; set the same keys in the Render dashboard.
 | `DATABASE_URL` | Supabase session-pooler URL with `?sslmode=require`. |
 | `SPOTIFY_CLIENT_ID` | From the Spotify app. |
 | `SPOTIFY_CLIENT_SECRET` | From the Spotify app. |
-| `SPOTIFY_REDIRECT_URI` | `https://<your-service>.onrender.com/callback`. |
+| `SPOTIFY_REDIRECT_URI` | `https://<your-service>.onrender.com` (app root, no path). |
 | `TOKEN_ENCRYPTION_KEY` | The Fernet key from step 3. |
 | `SESSION_SECRET` | The random 32+ character string from step 3. |
 | `COOKIE_SECURE` | `1` on HTTPS. It defaults to `1` for any non-loopback URL. |
@@ -120,7 +122,7 @@ For a local run, use a SQLite database and a loopback redirect. In
 
 ```dotenv
 DATABASE_URL=sqlite:///hosted-local.db
-SPOTIFY_REDIRECT_URI=http://127.0.0.1:8501/callback
+SPOTIFY_REDIRECT_URI=http://127.0.0.1:8501
 COOKIE_SECURE=0
 ```
 
@@ -241,6 +243,7 @@ is stored once, but it is not attached to another user's view.
 | --- | --- |
 | `Missing required environment variables` | Set the variables on the host, or fill `.env.hosted` for a local run. |
 | Spotify says `INVALID_CLIENT` or redirect mismatch | The Spotify dashboard URI and `SPOTIFY_REDIRECT_URI` must match exactly. |
+| After Spotify login the page is blank | Use the app root URL, not `/callback`; Streamlit cannot serve its runtime from a subpath. |
 | Login works but the app logs you out immediately | Set `COOKIE_SECURE=0` only for local HTTP; use `1` on HTTPS. |
 | `could not be read. Link Spotify again` | `TOKEN_ENCRYPTION_KEY` changed. Link Spotify again to store a new token. |
 | A friend cannot log in | Add their account to the Spotify app's user allowlist (5-user cap). |
