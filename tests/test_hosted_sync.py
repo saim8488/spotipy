@@ -237,6 +237,24 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result.status, "reconnect")
         self.assertEqual(http.posts, [])
 
+    def test_undecryptable_token_asks_to_reconnect(self) -> None:
+        with self.connect() as session:
+            session.get(SpotifyAccount, self.user_id).refresh_token = "not-encrypted"
+        http = FakeHTTP()
+        with self.connect() as session:
+            result = sync_recent_plays(
+                session,
+                self.user_id,
+                self.settings,
+                self.cipher,
+                http_post=http,
+                http_get=http,
+                now=NOW,
+            )
+        self.assertEqual(result.status, "reconnect")
+        self.assertIn("Link Spotify again", result.error or "")
+        self.assertEqual(http.posts, [])
+
     def test_rotated_refresh_token_is_stored_encrypted(self) -> None:
         http = FakeHTTP(
             post_response=FakeResponse(
