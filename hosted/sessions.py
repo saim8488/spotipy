@@ -155,3 +155,44 @@ def read_state(
         return None
     payload["next"] = safe_next_path(payload.get("next"))
     return payload
+
+
+def create_oauth_state(
+    secret: str,
+    *,
+    code_verifier: str,
+    next_path: str | None = None,
+    ttl_seconds: int = STATE_TTL_SECONDS,
+    now: float | None = None,
+) -> str:
+    """Carry the PKCE verifier inside the signed ``state`` parameter.
+
+    That avoids a second short-lived cookie before the browser leaves for
+    Spotify, which would otherwise be racy with client-side cookie components.
+    """
+    if not code_verifier:
+        raise ValueError("A PKCE code verifier is required.")
+    issued = int(now if now is not None else time.time())
+    return sign(
+        {
+            "nonce": secrets.token_urlsafe(16),
+            "verifier": code_verifier,
+            "next": safe_next_path(next_path),
+            "exp": issued + int(ttl_seconds),
+            "iat": issued,
+        },
+        secret,
+    )
+
+
+def read_oauth_state(
+    token: str | None, secret: str, *, now: float | None = None
+) -> tuple[str, str] | None:
+    """Return ``(code_verifier, next_path)`` for a valid state, else ``None``."""
+    payload = read_state(token, secret, now=now)
+    if payload is None:
+        return None
+    verifier = payload.get("verifier")
+    if not isinstance(verifier, str) or not verifier:
+        return None
+    return verifier, payload["next"]
