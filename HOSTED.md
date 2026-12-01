@@ -7,9 +7,10 @@ Streaming History, and view a shared codebase with per-user data.
 It is designed for the free tiers of **Render** (web service) and **Supabase**
 (Postgres). Nothing here is required for the local dashboard.
 
-> **Before you start:** this repo must be **private** before it holds real data.
-> The app never stores Spotify passwords, but it does store listening history and
-> encrypted refresh tokens.
+> **Before you start:** a **private repo is recommended** but not required by
+> Spotify or Render. The app never stores Spotify passwords, but it does store
+> listening history and encrypted refresh tokens, so keep the repo private if you
+> would rather not expose your code and config templates.
 
 ## What runs where
 
@@ -17,11 +18,16 @@ It is designed for the free tiers of **Render** (web service) and **Supabase**
 | --- | --- | --- |
 | Web app | Render free web service | Sleeps after inactivity; the first load is slow. |
 | Database | Supabase free Postgres | Keep `?sslmode=require` in the URL. |
-| Login | Spotify Authorization Code + PKCE | One Spotify app can allow up to 5 users in Development Mode. |
+| Login | Spotify Authorization Code + PKCE | Development Mode allows the owner plus 4 users (5 total). |
 | Uploads | In-app ZIP upload | 300 MB cap; Spotify exports are usually much smaller. |
 
 The app creates its tables on first start. No migration tool or SQL console is
 needed for the schema.
+
+> **Spotify Premium is required to create the app.** Spotify Development Mode now
+> requires the app owner to have an active Premium subscription. Free Spotify
+> accounts cannot create or keep a Development Mode app. The friends who log in do
+> not need Premium unless Spotify changes that policy.
 
 ## 1. Create the Spotify app
 
@@ -43,6 +49,12 @@ needed for the schema.
 The redirect URI must match `SPOTIFY_REDIRECT_URI` exactly, including `https` and
 the `/callback` path. `localhost` is not accepted by Spotify; use `127.0.0.1` for
 local tests.
+
+> **Quota rules to plan around:** the app owner needs active Premium, and each
+> Development Mode app allows **5 authenticated users**. A developer account may
+> hold up to **25 Client IDs**, but they share one account-level rate limit and one
+> set of user allowlists per app. Creating extra Spotify apps does **not** raise the
+> per-app user cap or give you more API quota.
 
 ## 2. Create the Supabase database
 
@@ -152,6 +164,21 @@ The repo includes `render.yaml`. In Render:
 After the first deploy, copy the public URL into the Spotify app's redirect URI
 and into `SPOTIFY_REDIRECT_URI`, then redeploy if needed.
 
+The service is healthy when `https://<your-service>.onrender.com/_stcore/health`
+returns `ok`. `render.yaml` sets this as the Render health check, so a broken
+deploy is marked unhealthy instead of staying live.
+
+### Deployment checklist
+
+1. Spotify app created, owner has Premium, redirect URI added exactly.
+2. Supabase project created; session-pooler URL includes `?sslmode=require`.
+3. `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` generated and stored safely.
+4. Render service created from `render.yaml` (or manually) with every env var set.
+5. Health check at `/_stcore/health` returns `ok`.
+6. Public URL copied back into Spotify and `SPOTIFY_REDIRECT_URI`.
+7. Owner logs in, imports or migrates history, and confirms the Overview tab.
+8. Friends added to the Spotify app allowlist and sent the URL.
+
 ## 7. Migrate your existing local history (optional)
 
 If you already have `spotify_history.db` from the local tracker, you can copy it
@@ -193,13 +220,15 @@ is stored once, but it is not attached to another user's view.
 
 ## Free-tier caveats
 
-- **Render sleeps** idle services. The first request after a nap can take 30–60
-  seconds. Recent-play sync only runs while someone has the app open; imported
-  history is unaffected.
+- **Render free tier** gives roughly 512 MB RAM and 0.1 CPU, sleeps a service
+  after 15 minutes idle, and wakes in about a minute. It includes 750
+  instance-hours and 5 GB of bandwidth per month. Recent-play sync only runs while
+  someone has the app open; imported history is unaffected.
 - **Spotify's 50-item window** means a busy account can lose plays between
   sessions. Uploading a fresh Extended Streaming History fills the gaps.
-- **Spotify Development Mode** is limited to 5 accounts. Extra apps on the same
-  developer account do not add quota.
+- **Spotify Development Mode** requires the app owner to have Premium and allows 5
+  authenticated users per app. A developer account can hold up to 25 Client IDs,
+  but they share one account-level quota; extra apps do not add users or quota.
 - **Uploads** are capped at 300 MB in `.streamlit/config.toml` and 512 MB in the
   importer. Re-compressing a Spotify ZIP can make it larger, so upload the
   original file.
@@ -215,5 +244,6 @@ is stored once, but it is not attached to another user's view.
 | Login works but the app logs you out immediately | Set `COOKIE_SECURE=0` only for local HTTP; use `1` on HTTPS. |
 | `could not be read. Link Spotify again` | `TOKEN_ENCRYPTION_KEY` changed. Link Spotify again to store a new token. |
 | A friend cannot log in | Add their account to the Spotify app's user allowlist (5-user cap). |
+| Spotify dashboard refuses to create the app | The app owner needs active Premium for Development Mode. |
 | Import says no history found | Upload the original Spotify ZIP, not a re-zipped folder of unrelated files. |
 | Database connection errors | Use the Supabase **Session pooler** URL and keep `?sslmode=require`. |
