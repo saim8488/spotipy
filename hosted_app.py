@@ -3,8 +3,9 @@
 Run locally with:
     streamlit run hosted_app.py
 
-All secrets come from the environment (see .env.hosted.example). The database
-schema is created on first use; no local SQLite file is touched.
+All secrets come from the environment (see .env.hosted.example). For local runs
+a `.env.hosted` file is loaded if present; hosted dashboards should set the same
+variables directly. The database schema is created on first use.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from zoneinfo import ZoneInfo
 import altair as alt
 import pandas as pd
 import streamlit as st
+from dotenv import load_dotenv
 from sqlalchemy import select
 from streamlit_cookies_controller import CookieController
 
@@ -72,6 +74,8 @@ IMPORT_HISTORY_ROWS = 10
 
 @st.cache_resource(show_spinner=False)
 def get_settings() -> Settings:
+    # Local convenience only: real deployments set environment variables.
+    load_dotenv(".env.hosted", override=False)
     return Settings.from_env()
 
 
