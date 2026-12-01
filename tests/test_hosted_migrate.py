@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from sqlalchemy import func, select
 
@@ -13,6 +17,7 @@ from hosted.db import make_engine, make_session_factory, session_scope
 from hosted.migrate import (
     MigrationError,
     count_local_streams,
+    main,
     migrate_database,
 )
 from hosted.models import ImportJob, Stream, User
@@ -146,6 +151,41 @@ class MigrationTests(unittest.TestCase):
     def test_empty_spotify_user_id_is_rejected(self) -> None:
         with self.assertRaises(MigrationError):
             migrate_database(self.local, self.hosted_url, "  ")
+
+    def test_cli_reads_the_database_url_from_an_env_file(self) -> None:
+        env_file = self.root / "hosted.env"
+        env_file.write_text(
+            f"DATABASE_URL={self.hosted_url}\n", encoding="utf-8"
+        )
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                code = main(
+                    [
+                        "--source",
+                        str(self.local),
+                        "--spotify-user-id",
+                        "cli-user",
+                        "--env-file",
+                        str(env_file),
+                    ]
+                )
+        self.assertEqual(code, 0)
+        self.assertIn("complete", output.getvalue())
+        self.assertTrue(self.hosted_path.exists())
+
+    def test_cli_dry_run_needs_no_database_url(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = main(
+                    [
+                        "--source",
+                        str(self.local),
+                        "--spotify-user-id",
+                        "cli-user",
+                        "--dry-run",
+                    ]
+                )
+        self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":

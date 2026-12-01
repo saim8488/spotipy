@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 from typing import Iterator
 
+from dotenv import load_dotenv
 from sqlalchemy import func, select
 
 from .db import init_db, make_engine, make_session_factory, session_scope
@@ -157,8 +158,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--database-url",
-        default=os.getenv("DATABASE_URL", ""),
+        default=None,
         help="hosted Postgres URL (default: $DATABASE_URL)",
+    )
+    parser.add_argument(
+        "--env-file",
+        default=".env.hosted" if Path(".env.hosted").exists() else None,
+        help="read DATABASE_URL from this file (default: .env.hosted if present)",
     )
     parser.add_argument(
         "--spotify-user-id",
@@ -174,9 +180,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if not args.dry_run and not args.database_url:
+    if args.env_file:
+        load_dotenv(args.env_file, override=False)
+    database_url = args.database_url or os.getenv("DATABASE_URL", "")
+    if not args.dry_run and not database_url:
         print(
-            "Set DATABASE_URL or pass --database-url (Supabase connection string).",
+            "Set DATABASE_URL, pass --database-url, or use --env-file "
+            "(Supabase connection string).",
             file=sys.stderr,
         )
         return 2
@@ -187,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         summary = migrate_database(
             args.source,
-            args.database_url,
+            database_url,
             args.spotify_user_id,
             display_name=args.display_name,
             dry_run=args.dry_run,
