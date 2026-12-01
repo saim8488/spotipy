@@ -124,7 +124,12 @@ def login_url(settings: Settings) -> str:
 
 
 def handle_oauth_callback(settings: Settings, factory, cipher: TokenCipher, controller: CookieController) -> bool:
-    """Finish a Spotify redirect. Returns True when a rerun is needed."""
+    """Finish a Spotify redirect. Returns True when a rerun is needed.
+
+    Register the app root as the Spotify redirect URI, not ``/callback``:
+    Streamlit serves its runtime from ``_stcore/`` relative to the page path, so a
+    subpath such as ``/callback`` returns a blank page instead of the app.
+    """
     params = st.query_params
     error = params.get("error")
     if error:
