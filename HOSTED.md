@@ -234,8 +234,11 @@ is stored once, but it is not attached to another user's view.
 - **Uploads** are capped at 300 MB in `.streamlit/config.toml` and 512 MB in the
   importer. Re-compressing a Spotify ZIP can make it larger, so upload the
   original file.
-- **Supabase free Postgres** has storage and connection limits. The normalized
-  schema stores each track once, which keeps this small for a friends group.
+- **Supabase free Postgres** has storage and connection limits, and free projects
+  pause after about a week without activity. Data is retained; restore the project
+  from the Supabase dashboard if the app cannot connect after a quiet spell. The
+  normalized schema stores each track once, which keeps storage small for a
+  friends group.
 
 ## Troubleshooting
 
