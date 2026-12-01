@@ -1,5 +1,7 @@
 # Credentials and tokens — never commit these
 .env
+.env.*
+!.env.hosted.example
 .cache
 .cache-*
 
