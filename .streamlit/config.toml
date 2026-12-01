@@ -1,6 +1,9 @@
-﻿[server]
+[server]
 maxUploadSize = 300
 headless = true
 
 [browser]
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
