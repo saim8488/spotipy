@@ -7,6 +7,7 @@ services:
     plan: free
     buildCommand: pip install -r requirements-hosted.txt
     startCommand: streamlit run hosted_app.py --server.port $PORT --server.address 0.0.0.0
+    healthCheckPath: /_stcore/health
     autoDeploy: true
     envVars:
       - key: PYTHON_VERSION
