@@ -21,8 +21,10 @@ from hosted.oauth import (
     refresh_tokens,
 )
 from hosted.sessions import (
+    create_oauth_state,
     create_session,
     create_state,
+    read_oauth_state,
     read_session,
     read_state,
     safe_next_path,
@@ -168,6 +170,46 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(safe_next_path(None), "/")
         self.assertEqual(safe_next_path(""), "/")
         self.assertEqual(safe_next_path("/app?x=1"), "/app?x=1")
+
+
+class OAuthStateTests(unittest.TestCase):
+    def test_state_carries_the_pkce_verifier(self) -> None:
+        state = create_oauth_state(
+            SECRET, code_verifier="verifier-value", now=1_700_000_000
+        )
+        parsed = read_oauth_state(state, SECRET, now=1_700_000_010)
+        self.assertEqual(parsed, ("verifier-value", "/"))
+
+    def test_state_keeps_a_local_next_path(self) -> None:
+        state = create_oauth_state(
+            SECRET,
+            code_verifier="v",
+            next_path="/history",
+            now=1_700_000_000,
+        )
+        self.assertEqual(
+            read_oauth_state(state, SECRET, now=1_700_000_010)[1], "/history"
+        )
+
+    def test_expired_state_is_rejected(self) -> None:
+        state = create_oauth_state(
+            SECRET, code_verifier="v", ttl_seconds=60, now=1_700_000_000
+        )
+        self.assertIsNone(read_oauth_state(state, SECRET, now=1_700_000_061))
+
+    def test_wrong_secret_state_is_rejected(self) -> None:
+        state = create_oauth_state(SECRET, code_verifier="v", now=1_700_000_000)
+        self.assertIsNone(read_oauth_state(state, "x" * 40, now=1_700_000_000))
+
+    def test_state_without_a_verifier_is_rejected(self) -> None:
+        token = sign(
+            {"nonce": "n", "next": "/", "exp": 9_999_999_999}, SECRET
+        )
+        self.assertIsNone(read_oauth_state(token, SECRET))
+
+    def test_empty_verifier_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            create_oauth_state(SECRET, code_verifier="")
 
 
 class PkceTests(unittest.TestCase):
