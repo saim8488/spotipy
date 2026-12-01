@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, Iterable, Sequence
 
 import pandas as pd
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -248,8 +248,12 @@ def upsert_streams(
                     "ms_played": stmt.excluded.ms_played,
                     "source": stmt.excluded.source,
                 },
-                # Never replace a real export duration with an API estimate.
-                where=(Stream.source == "api"),
+                # Only a real export may replace an API estimate, and only in
+                # that direction. Re-importing API rows stays a no-op.
+                where=and_(
+                    Stream.source == "api",
+                    stmt.excluded.source == "extended_history",
+                ),
             )
         else:
             updated = stmt.on_conflict_do_nothing(

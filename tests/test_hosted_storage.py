@@ -197,6 +197,18 @@ class StreamTests(HostedDatabaseTestCase):
             self.assertEqual(result["written"], 0)
             self.assertEqual(count_streams(session, user.id), 1)
 
+    def test_reimporting_api_rows_is_idempotent(self) -> None:
+        user = self.make_user()
+        rows = [
+            stream("2024-01-01T10:00:00Z", "spotify:track:a", source="api")
+        ]
+        with session_scope(self.factory) as session:
+            upsert_streams(session, user.id, rows)
+        with session_scope(self.factory) as session:
+            result = upsert_streams(session, user.id, rows)
+            self.assertEqual(result["written"], 0)
+            self.assertEqual(count_streams(session, user.id), 1)
+
     def test_extended_history_upgrades_an_api_row(self) -> None:
         user = self.make_user()
         played_at = "2024-01-01T10:00:00Z"
