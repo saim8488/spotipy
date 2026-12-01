@@ -58,6 +58,7 @@ class SpotifyAccount(Base):
     refresh_token: Mapped[str | None] = mapped_column(Text)
     scopes: Mapped[str | None] = mapped_column(Text)
     token_type: Mapped[str | None] = mapped_column(String(32))
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
