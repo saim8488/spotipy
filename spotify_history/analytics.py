@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 from datetime import timedelta
 
+import numpy as np
 import pandas as pd
 
 MONTH_FORMAT = "%Y-%m-01"
@@ -237,6 +238,136 @@ def month_of_year_average(frame: pd.DataFrame) -> pd.DataFrame:
     )
     table["Month name"] = table["Month"].map(lambda value: MONTH_NAMES[int(value) - 1])
     return table[columns]
+
+
+DENSITY_DIMENSIONS: dict[str, dict[str, object]] = {
+    "Hour of day": {
+        "title": "Hour of day",
+        "values": lambda frame: frame["local_dt"].dt.hour,
+        "bounds": (-0.5, 23.5),
+        "bandwidth": 1.0,
+        "circular": True,
+        "labels": [f"{hour:02d}" for hour in range(24)],
+    },
+    "Day of week": {
+        "title": "Day of week",
+        "values": lambda frame: frame["local_dt"].dt.weekday,
+        "bounds": (-0.5, 6.5),
+        "bandwidth": 0.6,
+        "circular": True,
+        "labels": list(WEEKDAY_NAMES),
+    },
+    "Day of month": {
+        "title": "Day of month",
+        "values": lambda frame: frame["local_dt"].dt.day,
+        "bounds": (0.5, 31.5),
+        "bandwidth": 1.0,
+        "circular": False,
+        "labels": [str(day) for day in range(1, 32)],
+    },
+    "Month of year": {
+        "title": "Month of year",
+        "values": lambda frame: frame["local_dt"].dt.month,
+        "bounds": (0.5, 12.5),
+        "bandwidth": 0.7,
+        "circular": True,
+        "labels": [name[:3] for name in MONTH_NAMES],
+    },
+    "Week of year": {
+        "title": "Week of year",
+        "values": lambda frame: frame["local_dt"].dt.isocalendar().week.astype(int),
+        "bounds": (0.5, 53.5),
+        "bandwidth": 1.5,
+        "circular": True,
+        "labels": [f"W{week}" for week in range(1, 54)],
+    },
+}
+
+
+def _density_curve(
+    values: pd.Series,
+    weights: pd.Series,
+    spec: dict[str, object],
+    points: int,
+) -> pd.DataFrame:
+    """Weighted Gaussian KDE curve over one integer-bucket dimension."""
+    lo, hi = spec["bounds"]  # type: ignore[misc]
+    bandwidth = float(spec["bandwidth"])
+    span = float(hi) - float(lo)
+    bins = int(round(span))
+    index = np.floor(values.to_numpy(dtype=float) - float(lo)).astype(int)
+    index = np.clip(index, 0, bins - 1)
+    histogram = np.bincount(
+        index, weights=weights.to_numpy(dtype=float), minlength=bins
+    ).astype(float)
+    centers = float(lo) + np.arange(bins) + 0.5
+    if spec["circular"]:
+        histogram = np.tile(histogram, 3)
+        centers = np.concatenate([centers - span, centers, centers + span])
+    grid = np.linspace(float(lo), float(hi), points)
+    kernel = np.exp(-0.5 * ((grid[:, None] - centers[None, :]) / bandwidth) ** 2)
+    density = kernel @ histogram / (bandwidth * np.sqrt(2 * np.pi))
+    return pd.DataFrame({"Value": grid, "Density": density})
+
+
+def activity_density(
+    frame: pd.DataFrame,
+    dimension: str,
+    split_by: str | None = None,
+    *,
+    points: int = 201,
+) -> pd.DataFrame:
+    """Smooth weighted density for a time dimension, optionally split by another.
+
+    ``dimension`` is a key from :data:`DENSITY_DIMENSIONS`; ``split_by`` is
+    ``None``, ``"Weekday"``, ``"Month"``, or ``"Year"``. Densities use listening
+    minutes as weights, so the curve keeps the same scale as the rest of the tab.
+    """
+    columns = ["Value", "Density", "Split", "Split order"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    if dimension not in DENSITY_DIMENSIONS:
+        raise ValueError(f"Unknown density dimension: {dimension}")
+
+    spec = DENSITY_DIMENSIONS[dimension]
+    values = pd.to_numeric(spec["values"](frame), errors="coerce")  # type: ignore[operator]
+    weights = pd.to_numeric(frame["_minutes"], errors="coerce").fillna(0)
+
+    if split_by is None:
+        labels = pd.Series("All", index=frame.index)
+        order = ["All"]
+    elif split_by == "Weekday":
+        raw = frame["local_dt"].dt.weekday
+        labels = raw.map(
+            lambda value: WEEKDAY_NAMES[int(value)] if pd.notna(value) else None
+        )
+        order = list(WEEKDAY_NAMES)
+    elif split_by == "Month":
+        raw = frame["local_dt"].dt.month
+        labels = raw.map(
+            lambda value: MONTH_NAMES[int(value) - 1] if pd.notna(value) else None
+        )
+        order = list(MONTH_NAMES)
+    elif split_by == "Year":
+        raw = frame["local_dt"].dt.year
+        labels = raw.map(lambda value: str(int(value)) if pd.notna(value) else None)
+        order = [str(int(value)) for value in sorted(raw.dropna().unique())]
+    else:
+        raise ValueError(f"Unknown density split: {split_by}")
+
+    order_map = {label: position for position, label in enumerate(order)}
+    frames = []
+    for label in order:
+        mask = values.notna() & labels.eq(label)
+        if not mask.any():
+            continue
+        curve = _density_curve(values[mask], weights[mask], spec, points)
+        curve["Split"] = label
+        curve["Split order"] = order_map[label]
+        frames.append(curve)
+    if not frames:
+        return pd.DataFrame(columns=columns)
+    return pd.concat(frames, ignore_index=True)[columns]
 
 
 def daily_activity(frame: pd.DataFrame) -> pd.DataFrame:
