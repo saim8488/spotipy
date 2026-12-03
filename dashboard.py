@@ -23,6 +23,9 @@ from spotify_history.analytics import (
     artist_library,
     artist_quadrants,
     calendar_heatmap,
+    daily_activity,
+    day_calendar_heatmap,
+    day_of_month_average,
     discovery_curve,
     discovery_split,
     genre_diversity,
@@ -30,17 +33,26 @@ from spotify_history.analytics import (
     genre_rows,
     genre_share_table,
     genre_summary,
+    hour_month_heatmap,
+    hour_of_day_average,
+    hour_weekday_heatmap,
     library_search_mask,
     library_suggestions,
     listening_dna,
     listening_sessions,
     month_fingerprint,
+    month_of_year_average,
+    monthly_activity,
     monthly_summary,
     share_table,
     top_artist_months,
     top_song_each_month,
     track_library,
     track_loyalty_bins,
+    weekday_average,
+    weekday_month_heatmap,
+    weekly_activity,
+    yearly_activity,
 )
 from spotify_history.config import DB_PATH
 from spotify_history.db import (
@@ -547,6 +559,297 @@ def render_wrapped(
                 "Cover": st.column_config.ImageColumn("Cover", width="small"),
                 "Minutes": st.column_config.NumberColumn("Minutes", format="%.0f"),
             },
+        )
+
+
+def ordinal_day(day: int) -> str:
+    """Human-readable ordinal for a day of the month (1st, 2nd, 3rd, 21st…)."""
+    if 10 <= day % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+    return f"{day}{suffix}"
+
+
+def activity_period_label(step: str, value: object) -> str:
+    """Format a timeline bucket for the busiest-periods table."""
+    if step == "Year":
+        return str(int(value))
+    stamp = pd.Timestamp(value)
+    return stamp.strftime("%b %Y") if step == "Month" else stamp.strftime("%d %b %Y")
+
+
+def render_activity_patterns(frame: pd.DataFrame, tz_name: str) -> None:
+    """Average activity by time bucket plus full-calendar and timeline views."""
+    st.subheader("Activity patterns")
+    hours = hour_of_day_average(frame)
+    weekdays = weekday_average(frame)
+    dates = day_of_month_average(frame)
+    months_of_year = month_of_year_average(frame)
+
+    peak_hour = hours.loc[hours["Avg minutes"].idxmax()]
+    peak_weekday = weekdays.loc[weekdays["Avg minutes"].idxmax()]
+    peak_date = dates.loc[dates["Avg minutes"].idxmax()]
+    peak_month = months_of_year.loc[months_of_year["Avg minutes"].idxmax()]
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Peak hour", f"{int(peak_hour['Hour']):02d}:00")
+    m2.metric("Peak weekday", peak_weekday["Day name"])
+    m3.metric("Peak day of month", ordinal_day(int(peak_date["Day"])))
+    m4.metric("Peak month", peak_month["Month name"])
+    st.caption(
+        "Averages divide your minutes by the number of days, weeks, months, or years "
+        "in the selected range; empty buckets count as zero. Times use "
+        f"{tz_name.strip() or 'UTC'}."
+    )
+
+    def average_chart(table: pd.DataFrame, x: alt.X, tip: str) -> alt.Chart:
+        return (
+            alt.Chart(table)
+            .mark_bar(color="#1DB954")
+            .encode(
+                x=x,
+                y=alt.Y("Avg minutes:Q", title="Avg minutes"),
+                tooltip=[
+                    alt.Tooltip(tip),
+                    alt.Tooltip("Avg minutes:Q", format=",.2f"),
+                    alt.Tooltip("Avg streams:Q", format=",.2f"),
+                    alt.Tooltip("Minutes:Q", title="Total minutes", format=",.1f"),
+                    alt.Tooltip("Streams:Q", title="Total streams"),
+                ],
+            )
+            .properties(height=240)
+        )
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.caption("Average minutes by hour of day")
+        st.altair_chart(
+            average_chart(hours, alt.X("Hour:O", title="Hour"), "Hour:O"),
+            width="stretch",
+        )
+    with c2:
+        st.caption("Average minutes by day of week")
+        st.altair_chart(
+            average_chart(
+                weekdays,
+                alt.X("Day name:N", sort=alt.SortField("Day"), title=None),
+                "Day name:N",
+            ),
+            width="stretch",
+        )
+    c3, c4 = st.columns(2)
+    with c3:
+        st.caption("Average minutes by day of month")
+        st.altair_chart(
+            average_chart(dates, alt.X("Day:O", title="Day of month"), "Day:O"),
+            width="stretch",
+        )
+    with c4:
+        st.caption("Average minutes by month of year")
+        st.altair_chart(
+            average_chart(
+                months_of_year,
+                alt.X("Month name:N", sort=alt.SortField("Month"), title=None),
+                "Month name:N",
+            ),
+            width="stretch",
+        )
+
+    st.divider()
+    st.caption("Full timeline — pick a time step")
+    step = st.radio(
+        "Time step", ("Day", "Week", "Month", "Year"),
+        horizontal=True, key="activity_time_step",
+    )
+    builders = {
+        "Day": daily_activity,
+        "Week": weekly_activity,
+        "Month": monthly_activity,
+        "Year": yearly_activity,
+    }
+    period_col = {"Day": "Day", "Week": "Week", "Month": "Month", "Year": "Year"}[step]
+    timeline = builders[step](frame).copy()
+    x_field = f"{period_col}:O" if step == "Year" else f"{period_col}:T"
+    x_title = "Year" if step == "Year" else step
+    x_tooltip = (
+        alt.Tooltip("Year:O", title="Year")
+        if step == "Year"
+        else alt.Tooltip(x_field, title=step, format="%b %Y" if step == "Month" else "%Y-%m-%d")
+    )
+    timeline_tooltip = [
+        x_tooltip,
+        alt.Tooltip("Minutes:Q", format=",.1f"),
+        alt.Tooltip("Streams:Q"),
+    ]
+    if "Active days" in timeline.columns:
+        timeline_tooltip.append(alt.Tooltip("Active days:Q"))
+    if "Active hours" in timeline.columns:
+        timeline_tooltip.append(alt.Tooltip("Active hours:Q"))
+
+    if step == "Day":
+        timeline["7-day average"] = timeline["Minutes"].rolling(7, min_periods=1).mean()
+        st.altair_chart(
+            alt.layer(
+                alt.Chart(timeline)
+                .mark_line(point=True, color="#1DB954")
+                .encode(
+                    x=alt.X(x_field, title=x_title),
+                    y=alt.Y("Minutes:Q", title="Minutes"),
+                    tooltip=timeline_tooltip,
+                ),
+                alt.Chart(timeline)
+                .mark_line(color="#b49bff", strokeWidth=2)
+                .encode(
+                    x=alt.X(x_field),
+                    y=alt.Y("7-day average:Q", title="7-day average"),
+                ),
+            ).properties(height=260),
+            width="stretch",
+        )
+    else:
+        st.altair_chart(
+            alt.Chart(timeline)
+            .mark_bar(color="#1DB954")
+            .encode(
+                x=alt.X(x_field, title=x_title),
+                y=alt.Y("Minutes:Q", title="Minutes"),
+                tooltip=timeline_tooltip,
+            )
+            .properties(height=260),
+            width="stretch",
+        )
+
+    busiest = timeline.sort_values("Minutes", ascending=False).head(10).copy()
+    busiest["Period"] = busiest[period_col].map(
+        lambda value: activity_period_label(step, value)
+    )
+    show_columns = ["Period", "Minutes", "Streams"]
+    for extra in ("Active days", "Active hours", "Active months"):
+        if extra in busiest.columns:
+            show_columns.append(extra)
+    st.caption(f"Busiest {step.lower()}s")
+    st.dataframe(
+        busiest[show_columns],
+        hide_index=True,
+        width="stretch",
+        column_config={"Minutes": st.column_config.NumberColumn("Minutes", format="%.1f")},
+    )
+
+    st.divider()
+    st.caption("Heatmaps — darker green means more minutes")
+
+    def heatmap_chart(
+        table: pd.DataFrame, x: alt.X, y: alt.Y, tips: list[alt.Tooltip], height: int
+    ) -> alt.Chart:
+        return (
+            alt.Chart(table)
+            .mark_rect()
+            .encode(
+                x=x,
+                y=y,
+                color=alt.Color("Minutes:Q", scale=alt.Scale(scheme="greens")),
+                tooltip=tips,
+            )
+            .properties(height=height)
+        )
+
+    h1, h2 = st.columns(2)
+    with h1:
+        st.caption("Weekday × hour")
+        by_weekday_hour = hour_weekday_heatmap(frame)
+        by_weekday_hour["Day name"] = by_weekday_hour["Day"].map(
+            lambda value: DAY_ORDER[int(value)]
+        )
+        st.altair_chart(
+            heatmap_chart(
+                by_weekday_hour,
+                alt.X("Hour:O", title="Hour"),
+                alt.Y("Day name:N", sort=DAY_ORDER, title=None),
+                [
+                    alt.Tooltip("Day name:N"),
+                    alt.Tooltip("Hour:O"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                    alt.Tooltip("Streams:Q"),
+                ],
+                280,
+            ),
+            width="stretch",
+        )
+    with h2:
+        st.caption("Week × weekday")
+        by_week = calendar_heatmap(frame)
+        st.altair_chart(
+            heatmap_chart(
+                by_week,
+                alt.X("Week:T", title=None, axis=alt.Axis(format="%b %Y", labelAngle=-45)),
+                alt.Y("Day:N", sort=DAY_ORDER, title=None),
+                [
+                    alt.Tooltip("Week:T", title="Week of", format="%Y-%m-%d"),
+                    alt.Tooltip("Day:N"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                ],
+                280,
+            ),
+            width="stretch",
+        )
+
+    st.caption("Full calendar — every day in the months you listened")
+    calendar = day_calendar_heatmap(frame)
+    st.altair_chart(
+        heatmap_chart(
+            calendar,
+            alt.X("Month:T", title=None, axis=alt.Axis(format="%b %Y", labelAngle=-45)),
+            alt.Y("Day:O", title="Day of month"),
+            [
+                alt.Tooltip("Month:T", title="Month", format="%b %Y"),
+                alt.Tooltip("Day:O"),
+                alt.Tooltip("Minutes:Q", format=",.1f"),
+                alt.Tooltip("Streams:Q"),
+            ],
+            420,
+        ),
+        width="stretch",
+    )
+
+    h3, h4 = st.columns(2)
+    with h3:
+        st.caption("Month × hour")
+        by_month_hour = hour_month_heatmap(frame)
+        st.altair_chart(
+            heatmap_chart(
+                by_month_hour,
+                alt.X("Month:T", title=None, axis=alt.Axis(format="%b %Y", labelAngle=-45)),
+                alt.Y("Hour:O", title="Hour"),
+                [
+                    alt.Tooltip("Month:T", title="Month", format="%b %Y"),
+                    alt.Tooltip("Hour:O"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                    alt.Tooltip("Streams:Q"),
+                ],
+                300,
+            ),
+            width="stretch",
+        )
+    with h4:
+        st.caption("Month × weekday")
+        by_month_weekday = weekday_month_heatmap(frame)
+        by_month_weekday["Day name"] = by_month_weekday["Day"].map(
+            lambda value: DAY_ORDER[int(value)]
+        )
+        st.altair_chart(
+            heatmap_chart(
+                by_month_weekday,
+                alt.X("Month:T", title=None, axis=alt.Axis(format="%b %Y", labelAngle=-45)),
+                alt.Y("Day name:N", sort=DAY_ORDER, title=None),
+                [
+                    alt.Tooltip("Month:T", title="Month", format="%b %Y"),
+                    alt.Tooltip("Day name:N"),
+                    alt.Tooltip("Minutes:Q", format=",.1f"),
+                    alt.Tooltip("Streams:Q"),
+                ],
+                300,
+            ),
+            width="stretch",
         )
 
 
@@ -1262,12 +1565,13 @@ def render_stats() -> None:
     tabs = st.tabs(
         [
             "Tracks", "Artists", "Albums", "History explorer", "Wrapped", "Genres",
-            "Deep cuts", "Activity clock", "Recent streams", "Data info",
+            "Deep cuts", "Activity clock", "Activity patterns", "Recent streams",
+            "Data info",
         ]
     )
     (
         tracks_tab, artists_tab, albums_tab, library_tab, wrapped_tab, genres_tab,
-        deep_tab, activity_tab, recent_tab, info_tab,
+        deep_tab, activity_tab, patterns_tab, recent_tab, info_tab,
     ) = tabs
     with tracks_tab:
         show_rankings(frame, "track_name", "tracks", media)
@@ -1376,6 +1680,9 @@ def render_stats() -> None:
                 media,
                 tz_name,
             )
+
+    with patterns_tab:
+        render_activity_patterns(frame, tz_name)
 
     with recent_tab:
         st.subheader("Recent stream log")
