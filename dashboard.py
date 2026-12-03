@@ -17,14 +17,15 @@ import streamlit as st
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from spotify_history.analytics import (
+    DENSITY_DIMENSIONS,
     active_streaks,
+    activity_density,
     album_library,
     artist_genre_heatmap,
     artist_library,
     artist_quadrants,
     calendar_heatmap,
     daily_activity,
-    day_calendar_heatmap,
     day_of_month_average,
     discovery_curve,
     discovery_split,
@@ -33,9 +34,7 @@ from spotify_history.analytics import (
     genre_rows,
     genre_share_table,
     genre_summary,
-    hour_month_heatmap,
     hour_of_day_average,
-    hour_weekday_heatmap,
     library_search_mask,
     library_suggestions,
     listening_dna,
@@ -50,7 +49,6 @@ from spotify_history.analytics import (
     track_library,
     track_loyalty_bins,
     weekday_average,
-    weekday_month_heatmap,
     weekly_activity,
     yearly_activity,
 )
@@ -579,6 +577,109 @@ def activity_period_label(step: str, value: object) -> str:
     return stamp.strftime("%b %Y") if step == "Month" else stamp.strftime("%d %b %Y")
 
 
+DENSITY_SPLITS = (None, "Weekday", "Month", "Year")
+SELF_SPLIT = {"Day of week": "Weekday", "Month of year": "Month"}
+
+
+def density_axis(dimension: str) -> tuple[list[float], str, int]:
+    """Centered ticks and a label expression for a density dimension's x axis."""
+    spec = DENSITY_DIMENSIONS[dimension]
+    lo = float(spec["bounds"][0])
+    labels = list(spec["labels"])
+    centers = [lo + position + 0.5 for position in range(len(labels))]
+    if len(labels) > 31:
+        stride, angle = 4, -45
+    elif len(labels) > 12:
+        stride, angle = 2, 0
+    else:
+        stride, angle = 1, 0
+    values = centers[::stride]
+    ticks = labels[::stride]
+    expression = "''"
+    for value, label in reversed(list(zip(values, ticks))):
+        expression = f"datum.value == {value:g} ? '{label}' : " + expression
+    return values, expression, angle
+
+
+def density_chart(
+    curve: pd.DataFrame, dimension: str, split_by: str | None, height: int = 300
+) -> alt.Chart:
+    """Draw a smooth density curve, with a line per split when one is set."""
+    if curve.empty:
+        return alt.Chart(pd.DataFrame({"Value": [], "Density": []})).mark_line()
+
+    spec = DENSITY_DIMENSIONS[dimension]
+    lo = float(spec["bounds"][0])
+    labels = list(spec["labels"])
+    plot = curve.copy()
+    positions = np.rint(plot["Value"].to_numpy() - lo - 0.5).astype(int)
+    positions = np.clip(positions, 0, len(labels) - 1)
+    plot["Bucket"] = [labels[position] for position in positions]
+
+    values, label_expr, angle = density_axis(dimension)
+    encoding: dict[str, object] = {
+        "x": alt.X(
+            "Value:Q",
+            title=dimension,
+            axis=alt.Axis(values=values, labelExpr=label_expr, labelAngle=angle),
+        ),
+        "y": alt.Y("Density:Q", title="Listening density (minutes)"),
+        "tooltip": [
+            alt.Tooltip("Bucket:N", title=dimension),
+            alt.Tooltip("Density:Q", format=",.2f"),
+        ],
+    }
+    if split_by is not None:
+        encoding["tooltip"] = [
+            alt.Tooltip("Split:N", title=split_by),
+            alt.Tooltip("Bucket:N", title=dimension),
+            alt.Tooltip("Density:Q", format=",.2f"),
+        ]
+
+    base = alt.Chart(plot)
+    if split_by is None:
+        chart = alt.layer(
+            base.mark_area(
+                opacity=0.18, color="#1DB954", interpolate="monotone"
+            ).encode(**encoding),
+            base.mark_line(
+                color="#1DB954", strokeWidth=2.4, interpolate="monotone"
+            ).encode(**encoding),
+        )
+    else:
+        palette = "tableau20" if plot["Split"].nunique() > 10 else "tableau10"
+        chart = base.mark_line(
+            strokeWidth=2.2, interpolate="monotone"
+        ).encode(
+            color=alt.Color(
+                "Split:N",
+                sort=alt.SortField("Split order"),
+                scale=alt.Scale(scheme=palette),
+                legend=alt.Legend(title=split_by, orient="bottom", columns=7),
+            ),
+            **encoding,
+        )
+    return chart.properties(height=height)
+
+
+def render_density_chart(
+    frame: pd.DataFrame,
+    dimension: str,
+    split_by: str | None,
+    *,
+    height: int = 300,
+) -> None:
+    """Render one density view with its title and chart."""
+    caption = dimension if split_by is None else f"{dimension} × {split_by}"
+    st.caption(caption)
+    st.altair_chart(
+        density_chart(
+            activity_density(frame, dimension, split_by), dimension, split_by, height
+        ),
+        width="stretch",
+    )
+
+
 def render_activity_patterns(frame: pd.DataFrame, tz_name: str) -> None:
     """Average activity by time bucket plus full-calendar and timeline views."""
     st.subheader("Activity patterns")
@@ -736,121 +837,65 @@ def render_activity_patterns(frame: pd.DataFrame, tz_name: str) -> None:
     )
 
     st.divider()
-    st.caption("Heatmaps — darker green means more minutes")
-
-    def heatmap_chart(
-        table: pd.DataFrame, x: alt.X, y: alt.Y, tips: list[alt.Tooltip], height: int
-    ) -> alt.Chart:
-        return (
-            alt.Chart(table)
-            .mark_rect()
-            .encode(
-                x=x,
-                y=y,
-                color=alt.Color("Minutes:Q", scale=alt.Scale(scheme="greens")),
-                tooltip=tips,
-            )
-            .properties(height=height)
-        )
-
-    h1, h2 = st.columns(2)
-    with h1:
-        st.caption("Weekday × hour")
-        by_weekday_hour = hour_weekday_heatmap(frame)
-        by_weekday_hour["Day name"] = by_weekday_hour["Day"].map(
-            lambda value: DAY_ORDER[int(value)]
-        )
-        st.altair_chart(
-            heatmap_chart(
-                by_weekday_hour,
-                alt.X("Hour:O", title="Hour"),
-                alt.Y("Day name:N", sort=DAY_ORDER, title=None),
-                [
-                    alt.Tooltip("Day name:N"),
-                    alt.Tooltip("Hour:O"),
-                    alt.Tooltip("Minutes:Q", format=",.1f"),
-                    alt.Tooltip("Streams:Q"),
-                ],
-                280,
-            ),
-            width="stretch",
-        )
-    with h2:
-        st.caption("Week × weekday")
-        by_week = calendar_heatmap(frame)
-        st.altair_chart(
-            heatmap_chart(
-                by_week,
-                alt.X("Week:T", title=None, axis=alt.Axis(format="%b %Y", labelAngle=-45)),
-                alt.Y("Day:N", sort=DAY_ORDER, title=None),
-                [
-                    alt.Tooltip("Week:T", title="Week of", format="%Y-%m-%d"),
-                    alt.Tooltip("Day:N"),
-                    alt.Tooltip("Minutes:Q", format=",.1f"),
-                ],
-                280,
-            ),
-            width="stretch",
-        )
-
-    st.caption("Full calendar — every day in the months you listened")
-    calendar = day_calendar_heatmap(frame)
-    st.altair_chart(
-        heatmap_chart(
-            calendar,
-            alt.X("Month:T", title=None, axis=alt.Axis(format="%b %Y", labelAngle=-45)),
-            alt.Y("Day:O", title="Day of month"),
-            [
-                alt.Tooltip("Month:T", title="Month", format="%b %Y"),
-                alt.Tooltip("Day:O"),
-                alt.Tooltip("Minutes:Q", format=",.1f"),
-                alt.Tooltip("Streams:Q"),
-            ],
-            420,
-        ),
-        width="stretch",
+    st.caption(
+        "Smooth density — continuous curves instead of blocky heatmaps. "
+        "The area under each curve is listening time, so taller peaks mean more minutes."
     )
 
-    h3, h4 = st.columns(2)
-    with h3:
-        st.caption("Month × hour")
-        by_month_hour = hour_month_heatmap(frame)
-        st.altair_chart(
-            heatmap_chart(
-                by_month_hour,
-                alt.X("Month:T", title=None, axis=alt.Axis(format="%b %Y", labelAngle=-45)),
-                alt.Y("Hour:O", title="Hour"),
-                [
-                    alt.Tooltip("Month:T", title="Month", format="%b %Y"),
-                    alt.Tooltip("Hour:O"),
-                    alt.Tooltip("Minutes:Q", format=",.1f"),
-                    alt.Tooltip("Streams:Q"),
-                ],
-                300,
-            ),
-            width="stretch",
+    dimensions = list(DENSITY_DIMENSIONS)
+    explorer_left, explorer_right = st.columns(2)
+    with explorer_left:
+        dimension = st.selectbox(
+            "Time dimension", dimensions, key="activity_density_dimension"
         )
-    with h4:
-        st.caption("Month × weekday")
-        by_month_weekday = weekday_month_heatmap(frame)
-        by_month_weekday["Day name"] = by_month_weekday["Day"].map(
-            lambda value: DAY_ORDER[int(value)]
+    available_splits = [
+        split
+        for split in DENSITY_SPLITS
+        if split is None or split != SELF_SPLIT.get(dimension)
+    ]
+    with explorer_right:
+        split_by = st.selectbox(
+            "Split by",
+            available_splits,
+            format_func=lambda value: "Nothing" if value is None else value,
+            key="activity_density_split",
         )
-        st.altair_chart(
-            heatmap_chart(
-                by_month_weekday,
-                alt.X("Month:T", title=None, axis=alt.Axis(format="%b %Y", labelAngle=-45)),
-                alt.Y("Day name:N", sort=DAY_ORDER, title=None),
-                [
-                    alt.Tooltip("Month:T", title="Month", format="%b %Y"),
-                    alt.Tooltip("Day name:N"),
-                    alt.Tooltip("Minutes:Q", format=",.1f"),
-                    alt.Tooltip("Streams:Q"),
-                ],
-                300,
-            ),
-            width="stretch",
-        )
+    render_density_chart(frame, dimension, split_by, height=340)
+
+    st.caption("Quick comparisons")
+    presets = [
+        ("Hour of day", "Weekday"),
+        ("Hour of day", "Year"),
+        ("Day of week", "Month"),
+        ("Month of year", "Year"),
+        ("Day of month", "Month"),
+        ("Week of year", "Year"),
+    ]
+    preset_columns = st.columns(2)
+    for index, (preset_dimension, preset_split) in enumerate(presets):
+        with preset_columns[index % 2]:
+            render_density_chart(
+                frame, preset_dimension, preset_split, height=240
+            )
+
+    if st.checkbox(
+        "Show every dimension × split combination",
+        key="activity_all_densities",
+        help="Renders all remaining smoothed views in one grid.",
+    ):
+        combinations = [
+            (combo_dimension, combo_split)
+            for combo_dimension in dimensions
+            for combo_split in DENSITY_SPLITS
+            if combo_split is None
+            or combo_split != SELF_SPLIT.get(combo_dimension)
+        ]
+        all_columns = st.columns(2)
+        for index, (combo_dimension, combo_split) in enumerate(combinations):
+            with all_columns[index % 2]:
+                render_density_chart(
+                    frame, combo_dimension, combo_split, height=220
+                )
 
 
 def render_genres(frame: pd.DataFrame, genres: dict[str, list[str]]) -> None:
