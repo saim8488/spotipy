@@ -311,8 +311,9 @@ The dashboard provides:
   artist/track share donuts, a cumulative-minute timeline, top tracks/artists/albums,
   full stream log, and a CSV download
 - An **Activity patterns** tab with average minutes per hour/day/week/month, a day/week/month/year
-  timeline with a 7-day rolling average, busiest-period tables, and weekday×hour, week×weekday,
-  full-calendar, month×hour, and month×weekday heatmaps
+  timeline with a 7-day rolling average, busiest-period tables, and smooth weighted density
+  curves for hour of day, day of week, day of month, month of year, and week of year, each
+  splittable by weekday, month, or year (plus a grid of every combination)
 - Recent stream log with album covers and artist photos, plus CSV download
 - Artwork is cached locally in the `media` table from API responses; `fetch_artwork.py`
   backfills older/imported rows with a few extra read-only API calls
