@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import calendar
 from datetime import timedelta
 
 import pandas as pd
 
 MONTH_FORMAT = "%Y-%m-01"
+DAY_FORMAT = "%Y-%m-%d"
+WEEKDAY_NAMES = (
+    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+)
+MONTH_NAMES = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
 
 
 def _month_column(frame: pd.DataFrame) -> pd.Series:
@@ -58,7 +67,7 @@ def monthly_summary(frame: pd.DataFrame) -> pd.DataFrame:
         work.groupby("Month", observed=True)
         .agg(
             Minutes=("_minutes", "sum"),
-            Streams=("track_name", "size"),
+            Streams=("_minutes", "size"),
             Tracks=("track_uri", "nunique"),
             Artists=("artist_name", "nunique"),
         )
@@ -116,6 +125,257 @@ def calendar_heatmap(frame: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _week_start(frame: pd.DataFrame) -> pd.Series:
+    """Monday-start week keys for each local timestamp."""
+    local = frame["local_dt"]
+    return local.dt.normalize() - pd.to_timedelta(local.dt.weekday, unit="D")
+
+
+def _bucket_averages(
+    frame: pd.DataFrame,
+    bucket: pd.Series,
+    period: pd.Series,
+    values: list[int],
+    label: str,
+    period_label: str,
+) -> pd.DataFrame:
+    """Average activity per bucket, normalised by the periods present in the range.
+
+    ``bucket`` is what the user compares (hour, weekday, date, or month). ``period``
+    is the unit that gets one vote in the average (day, week, month, or year), so a
+    busy day does not make one hour look more typical than the others.
+    """
+    active = f"Active {period_label}"
+    columns = [
+        label, "Minutes", "Streams", "Avg minutes", "Avg streams", active,
+    ]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+
+    work = pd.DataFrame(
+        {
+            "_bucket": bucket.to_numpy(),
+            "_period": period.to_numpy(),
+            "_minutes": frame["_minutes"].to_numpy(),
+        }
+    )
+    grouped = (
+        work.groupby("_bucket", observed=True)
+        .agg(
+            Minutes=("_minutes", "sum"),
+            Streams=("_bucket", "size"),
+            **{active: ("_period", "nunique")},
+        )
+        .reindex(values, fill_value=0)
+        .fillna(0)
+    )
+    divisor = max(1, int(period.nunique()))
+    grouped["Avg minutes"] = grouped["Minutes"] / divisor
+    grouped["Avg streams"] = grouped["Streams"] / divisor
+    return grouped.reset_index(names=label)[columns].sort_values(label)
+
+
+def hour_of_day_average(frame: pd.DataFrame) -> pd.DataFrame:
+    """Average minutes and streams for each local hour (0–23), per active day."""
+    columns = ["Hour", "Minutes", "Streams", "Avg minutes", "Avg streams", "Active days"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    periods = _day_series(frame).dt.strftime(DAY_FORMAT)
+    return _bucket_averages(
+        frame, _hour_series(frame), periods, list(range(24)), "Hour", "days",
+    )
+
+
+def weekday_average(frame: pd.DataFrame) -> pd.DataFrame:
+    """Average activity per weekday (0=Monday), normalised by weeks in range."""
+    columns = [
+        "Day", "Day name", "Minutes", "Streams", "Avg minutes", "Avg streams",
+        "Active weeks",
+    ]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    periods = _week_start(frame).dt.strftime(DAY_FORMAT)
+    table = _bucket_averages(
+        frame,
+        frame["local_dt"].dt.weekday,
+        periods,
+        list(range(7)),
+        "Day",
+        "weeks",
+    )
+    table["Day name"] = table["Day"].map(lambda value: WEEKDAY_NAMES[int(value)])
+    return table[columns]
+
+
+def day_of_month_average(frame: pd.DataFrame) -> pd.DataFrame:
+    """Average activity on each date (1–31), normalised by months in range."""
+    columns = ["Day", "Minutes", "Streams", "Avg minutes", "Avg streams", "Active months"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    periods = _month_column(frame).dt.strftime(MONTH_FORMAT)
+    return _bucket_averages(
+        frame, frame["local_dt"].dt.day, periods, list(range(1, 32)), "Day", "months",
+    )
+
+
+def month_of_year_average(frame: pd.DataFrame) -> pd.DataFrame:
+    """Average activity in each calendar month, normalised by years in range."""
+    columns = [
+        "Month", "Month name", "Minutes", "Streams", "Avg minutes", "Avg streams",
+        "Active years",
+    ]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    periods = frame["local_dt"].dt.year
+    table = _bucket_averages(
+        frame,
+        frame["local_dt"].dt.month,
+        periods,
+        list(range(1, 13)),
+        "Month",
+        "years",
+    )
+    table["Month name"] = table["Month"].map(lambda value: MONTH_NAMES[int(value) - 1])
+    return table[columns]
+
+
+def daily_activity(frame: pd.DataFrame) -> pd.DataFrame:
+    """Minutes, streams, and active hours for every day with plays."""
+    columns = ["Day", "Minutes", "Streams", "Active hours"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Day=_day_series(frame), _hour=_hour_series(frame))
+    return (
+        work.groupby("Day", observed=True)
+        .agg(
+            Minutes=("_minutes", "sum"),
+            Streams=("_minutes", "size"),
+            **{"Active hours": ("_hour", "nunique")},
+        )
+        .reset_index()
+        .sort_values("Day")
+    )
+
+
+def weekly_activity(frame: pd.DataFrame) -> pd.DataFrame:
+    """Minutes, streams, and active days for every Monday-start week with plays."""
+    columns = ["Week", "Minutes", "Streams", "Active days"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Week=_week_start(frame), _day=_day_series(frame))
+    return (
+        work.groupby("Week", observed=True)
+        .agg(
+            Minutes=("_minutes", "sum"),
+            Streams=("_minutes", "size"),
+            **{"Active days": ("_day", "nunique")},
+        )
+        .reset_index()
+        .sort_values("Week")
+    )
+
+
+def monthly_activity(frame: pd.DataFrame) -> pd.DataFrame:
+    """Minutes, streams, and active days for every month with plays."""
+    columns = ["Month", "Minutes", "Streams", "Active days"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Month=_month_column(frame))
+    days = _day_series(frame)
+    work["_day"] = days
+    return (
+        work.groupby("Month", observed=True)
+        .agg(
+            Minutes=("_minutes", "sum"),
+            Streams=("_minutes", "size"),
+            **{"Active days": ("_day", "nunique")},
+        )
+        .reset_index()
+        .sort_values("Month")
+    )
+
+
+def yearly_activity(frame: pd.DataFrame) -> pd.DataFrame:
+    """Minutes, streams, and active days/months for every year with plays."""
+    columns = ["Year", "Minutes", "Streams", "Active days", "Active months"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Year=frame["local_dt"].dt.year)
+    days = _day_series(frame)
+    months = _month_column(frame)
+    work["_day"] = days
+    work["_month"] = months
+    return (
+        work.groupby("Year", observed=True)
+        .agg(
+            Minutes=("_minutes", "sum"),
+            Streams=("_minutes", "size"),
+            **{"Active days": ("_day", "nunique"), "Active months": ("_month", "nunique")},
+        )
+        .reset_index()
+        .sort_values("Year")
+    )
+
+
+def day_calendar_heatmap(frame: pd.DataFrame) -> pd.DataFrame:
+    """Every calendar day in the months present, including zero-activity days."""
+    columns = ["Month", "Day", "Minutes", "Streams"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Month=_month_column(frame), Day=frame["local_dt"].dt.day)
+    totals = (
+        work.groupby(["Month", "Day"], observed=True)
+        .agg(Minutes=("_minutes", "sum"), Streams=("_minutes", "size"))
+    )
+    full_index = []
+    for month in totals.index.get_level_values("Month").unique():
+        stamp = pd.Timestamp(month)
+        days_in_month = calendar.monthrange(stamp.year, stamp.month)[1]
+        for day in range(1, days_in_month + 1):
+            full_index.append((stamp, day))
+    index = pd.MultiIndex.from_tuples(full_index, names=["Month", "Day"])
+    return totals.reindex(index, fill_value=0).reset_index()[columns]
+
+
+def hour_weekday_heatmap(frame: pd.DataFrame) -> pd.DataFrame:
+    """Minutes and streams for each weekday × hour cell (0=Monday)."""
+    columns = ["Day", "Hour", "Minutes", "Streams"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Day=frame["local_dt"].dt.weekday, Hour=_hour_series(frame))
+    return (
+        work.groupby(["Day", "Hour"], observed=True)
+        .agg(Minutes=("_minutes", "sum"), Streams=("_minutes", "size"))
+        .reset_index()[columns]
+    )
+
+
+def hour_month_heatmap(frame: pd.DataFrame) -> pd.DataFrame:
+    """Minutes and streams for each month × hour cell."""
+    columns = ["Month", "Hour", "Minutes", "Streams"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Month=_month_column(frame), Hour=_hour_series(frame))
+    return (
+        work.groupby(["Month", "Hour"], observed=True)
+        .agg(Minutes=("_minutes", "sum"), Streams=("_minutes", "size"))
+        .reset_index()[columns]
+    )
+
+
+def weekday_month_heatmap(frame: pd.DataFrame) -> pd.DataFrame:
+    """Minutes and streams for each month × weekday cell (0=Monday)."""
+    columns = ["Month", "Day", "Minutes", "Streams"]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    work = frame.assign(Month=_month_column(frame), Day=frame["local_dt"].dt.weekday)
+    return (
+        work.groupby(["Month", "Day"], observed=True)
+        .agg(Minutes=("_minutes", "sum"), Streams=("_minutes", "size"))
+        .reset_index()[columns]
+    )
+
+
 def listening_sessions(frame: pd.DataFrame, gap_minutes: int = 30) -> pd.DataFrame:
     """Group plays into sessions separated by a gap longer than `gap_minutes`."""
     columns = ["Start", "End", "Minutes", "Streams", "Tracks"]
@@ -131,7 +391,7 @@ def listening_sessions(frame: pd.DataFrame, gap_minutes: int = 30) -> pd.DataFra
             Start=("played_dt", "min"),
             End=("played_dt", "max"),
             Minutes=("_minutes", "sum"),
-            Streams=("track_name", "size"),
+            Streams=("_minutes", "size"),
             Tracks=("track_uri", "nunique"),
         )
         .reset_index(drop=True)
@@ -537,7 +797,7 @@ def artist_quadrants(
         work.groupby("artist_name", dropna=True)
         .agg(
             Minutes=("_minutes", "sum"),
-            Streams=("track_name", "size"),
+            Streams=("_minutes", "size"),
             Tracks=("track_uri", "nunique"),
             Months=("Month", "nunique"),
             First=("local_dt", "min"),
